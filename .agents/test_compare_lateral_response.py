@@ -311,7 +311,7 @@ def test_saved_report_requires_current_sources_and_assessment(tmp_path, monkeypa
   filename.write_text(json.dumps(saved))
   monkeypatch.setattr('sys.argv', ['compare_lateral_response.py', str(filename)])
   if change in ('same_size', 'missing_segment', 'new_segment', 'missing_hashes', 'missing_assessment', 'changed_assessment'):
-    with pytest.raises(ValueError, match='stale|source hashes|assessment code'):
+    with pytest.raises(ValueError, match=r'stale|source hashes|assessment code'):
       assessment.main()
   else:
     assessment.main()

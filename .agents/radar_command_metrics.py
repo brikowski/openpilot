@@ -11,6 +11,8 @@ vehicle command.
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 import numpy as np
 
 
@@ -152,8 +154,8 @@ def binned_summary(speed, accel, gas, speed_edges, accel_edges, *, min_count=20)
   gas = np.asarray(gas, dtype=float)
   finite = np.isfinite(speed) & np.isfinite(accel) & np.isfinite(gas)
   rows = []
-  for vlo, vhi in zip(speed_edges[:-1], speed_edges[1:], strict=True):
-    for alo, ahi in zip(accel_edges[:-1], accel_edges[1:], strict=True):
+  for vlo, vhi in pairwise(speed_edges):
+    for alo, ahi in pairwise(accel_edges):
       mask = finite & (speed >= vlo) & (speed < vhi) & (accel >= alo) & (accel < ahi)
       if int(mask.sum()) < min_count:
         continue

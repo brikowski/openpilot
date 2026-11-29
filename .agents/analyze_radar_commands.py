@@ -27,6 +27,7 @@ import csv
 import json
 import re
 import sys
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -286,7 +287,7 @@ def _raw_bit_metrics(command):
   byte_xor = np.zeros(8, dtype=int)
   bit_flips = np.zeros((8, 8), dtype=int)
   changed = 0
-  for previous, current in zip(raw[:-1], raw[1:], strict=True):
+  for previous, current in pairwise(raw):
     xor = np.frombuffer(bytes(a ^ b for a, b in zip(previous, current, strict=True)), dtype=np.uint8)
     if np.any(xor):
       changed += 1

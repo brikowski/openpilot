@@ -39,7 +39,7 @@ def renderer(request, monkeypatch, tmp_path):
 
   def update():
     if request.param == 'c4':
-      widget._update_lead_bars(sm)
+      widget._update_lead_bars(sm, True)
     else:
       widget._update_leads(radar, x)
 
