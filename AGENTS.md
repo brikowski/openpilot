@@ -107,14 +107,18 @@ Broaden testing when a failure, new change or unresolved concern warrants it.
 - Publish nested development source before its parent gitlink. Verify exact root/child SHAs,
   remote refs and clean state. **Never sync `opendbc` to its own master**: merge only OpenPilot's
   exact upstream pin, or a `car.capnp` mismatch can crash `controlsd` on-road.
-- Saturday at 9:17 PM America/Chicago, `.github/workflows/odyssey-upstream.yaml` merges official
-  OpenPilot master and its exact `opendbc` pin into `ody-op-test`, skips build/test/push when
-  already up to date, runs the shared `.agents/run_odyssey_ci.sh` lint/test checks, then publishes
-  child before parent. Syncs use merge commits; conflicts or concurrent development stop
-  publication, and the job never deploys to the device.
-- Keep inherited workflows disabled and retain reviewed fork definitions during sync. Checks run
-  manually (`odyssey.yaml`) or through the weekly upstream sync (`odyssey-upstream.yaml`), not on
-  pushes/PRs. Nested sync uses its repository deploy key.
+- Saturday at 9:17 PM America/Chicago, the local Antigravity scheduled automation
+  (`Weekly Odyssey Upstream Sync`) merges official OpenPilot `master` and its exact `opendbc` pin
+  into `ody-op-test` via `.agents/sync_upstream.py`, skips build/test/push when already up to date,
+  resolves straightforward conflicts or lint/test fixes when safe (otherwise aborting cleanly and
+  reporting), runs `.agents/run_odyssey_ci.sh` lint/test checks (plus local `scons` rebuild as
+  needed), and publishes child before parent to GitHub `origin/ody-op-test`. Syncs use merge
+  commits; ambiguous conflicts, unresolved failures, dirty worktrees, or concurrent development
+  stop publication, and the automation never deploys to the device.
+- Keep inherited workflows disabled and retain reviewed fork definitions during sync. GitHub
+  Actions checks (`odyssey.yaml`) and backup upstream sync (`odyssey-upstream.yaml`) run manually
+  via dispatch, not on schedules, pushes, or PRs. Nested sync in GitHub Actions uses its
+  repository deploy key.
 - Push development only to `ody-op-test`.
 
 Commit justified, software-validated candidates and tests for supervised testing before road

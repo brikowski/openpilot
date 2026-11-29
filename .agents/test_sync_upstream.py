@@ -278,8 +278,7 @@ def test_weekly_sync_workflow_replaces_release_and_shares_checks():
   assert not (root / '.agents/publish_public.py').exists()
 
   upstream = (root / '.github/workflows/odyssey-upstream.yaml').read_text()
-  assert "cron: '17 21 * * 6'" in upstream
-  assert 'timezone: America/Chicago' in upstream
+  assert 'schedule:' not in upstream
   assert 'workflow_dispatch:' in upstream
   assert 'workflow_call:' in upstream
   assert "if: github.repository == 'brikowski/openpilot'" in upstream
