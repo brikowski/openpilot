@@ -92,8 +92,8 @@ def inspect(route):
     rms = float(np.sqrt(np.mean(err[domain] ** 2))) if domain.any() else np.nan
     mean = float(np.mean(err[domain])) if domain.any() else np.nan
     fraction = float(np.mean(disagree[active & valid])) if np.any(active & valid) else np.nan
-    print(f"{label:>10}: brake RMS {rms:.4f}, "
-          f"mean {mean:+.4f}, sign-disagree {fraction*100:.2f}%, "
+    print(f"{label:>10}: brake RMS {rms:.4f}, " +
+          f"mean {mean:+.4f}, sign-disagree {fraction*100:.2f}%, " +
           f"worst {np.min(err[disagree]) if disagree.any() else 0.0:+.3f}")
 
   # Rank contiguous intervals by their most-negative deviation from the actual CarController input.
@@ -113,14 +113,14 @@ def inspect(route):
     pre = slice(max(0, start - int(round(2.0 * _rate(t_cc)))), start)
     finite_plan = plan[sl][np.isfinite(plan[sl])]
     plan_range = f"{finite_plan.min():+.2f}..{finite_plan.max():+.2f}" if len(finite_plan) else "unresolved"
-    print(f"  t={t_cc[start]-t_cc[0]:8.2f}s  duration={t_cc[end-1]-t_cc[start]:5.2f}s  "
-          f"engaged_for={engaged_for:6.1f}s  v={np.mean(vego[sl])*2.237:5.1f} mph  "
-          f"pitch={np.mean(pitch[sl]):+.4f} rad  "
-          f"CC={np.min(cc_accel[sl]):+.2f}..{np.max(cc_accel[sl]):+.2f}  "
-          f"plan={plan_range}  "
-          f"wire={np.min(wire[sl]):+.2f}..{np.max(wire[sl]):+.2f}  "
-          f"aEgo={np.min(aego[sl]):+.2f}..{np.max(aego[sl]):+.2f}  worst={worst:+.2f}  "
-          f"prior2s(CC/wire/aEgo)={np.min(cc_accel[pre]):+.2f}/"
+    print(f"  t={t_cc[start]-t_cc[0]:8.2f}s  duration={t_cc[end-1]-t_cc[start]:5.2f}s  " +
+          f"engaged_for={engaged_for:6.1f}s  v={np.mean(vego[sl])*2.237:5.1f} mph  " +
+          f"pitch={np.mean(pitch[sl]):+.4f} rad  " +
+          f"CC={np.min(cc_accel[sl]):+.2f}..{np.max(cc_accel[sl]):+.2f}  " +
+          f"plan={plan_range}  " +
+          f"wire={np.min(wire[sl]):+.2f}..{np.max(wire[sl]):+.2f}  " +
+          f"aEgo={np.min(aego[sl]):+.2f}..{np.max(aego[sl]):+.2f}  worst={worst:+.2f}  " +
+          f"prior2s(CC/wire/aEgo)={np.min(cc_accel[pre]):+.2f}/" +
           f"{np.min(wire[pre]):+.2f}/{np.min(aego[pre]):+.2f}")
 
 

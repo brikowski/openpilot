@@ -49,7 +49,7 @@
     {
       "label": "Inspect Upstream Delta",
       "type": "shell",
-      "command": "git fetch upstream && git -C opendbc_repo fetch upstream && printf '\\nParent history: %s upstream-only object(s), %s local-only object(s)\\nUpstream-only history (most recent 20):\\n' \"$(git rev-list --count HEAD..upstream/master)\" \"$(git rev-list --count upstream/master..HEAD)\" && git log --oneline --decorate --max-count=20 HEAD..upstream/master && printf 'Local-only history (most recent 20):\\n' && git log --oneline --decorate --max-count=20 upstream/master..HEAD && printf '\\nUpstream opendbc pin:\\n' && git ls-tree upstream/master opendbc_repo && printf '\\nNested history: %s upstream-only object(s), %s local-only object(s)\\nUpstream-only history (most recent 20):\\n' \"$(git -C opendbc_repo rev-list --count HEAD..upstream/master)\" \"$(git -C opendbc_repo rev-list --count upstream/master..HEAD)\" && git -C opendbc_repo log --oneline --decorate --max-count=20 HEAD..upstream/master && printf 'Local-only history (most recent 20):\\n' && git -C opendbc_repo log --oneline --decorate --max-count=20 upstream/master..HEAD",
+      "command": "git fetch upstream master && PIN=\"$(git rev-parse upstream/master:opendbc_repo)\" && git -C opendbc_repo fetch --no-tags upstream \"$PIN\" && printf '\\nParent history: %s upstream-only object(s), %s local-only object(s)\\nUpstream-only history (most recent 20):\\n' \"$(git rev-list --count HEAD..upstream/master)\" \"$(git rev-list --count upstream/master..HEAD)\" && git log --oneline --decorate --max-count=20 HEAD..upstream/master && printf 'Local-only history (most recent 20):\\n' && git log --oneline --decorate --max-count=20 upstream/master..HEAD && printf '\\nUpstream opendbc pin:\\n' && git ls-tree upstream/master opendbc_repo && printf '\\nNested history against upstream pin %s: %s upstream-only object(s), %s local-only object(s)\\nUpstream-only history (most recent 20):\\n' \"$PIN\" \"$(git -C opendbc_repo rev-list --count HEAD..\"$PIN\")\" \"$(git -C opendbc_repo rev-list --count \"$PIN\"..HEAD)\" && git -C opendbc_repo log --oneline --decorate --max-count=20 HEAD..\"$PIN\" && printf 'Local-only history (most recent 20):\\n' && git -C opendbc_repo log --oneline --decorate --max-count=20 \"$PIN\"..HEAD",
       "options": {
         "cwd": "${workspaceFolder}"
       },
@@ -94,7 +94,7 @@
     {
       "label": "Run Jotpluggler",
       "type": "shell",
-      "command": "UV_CACHE_DIR=/private/tmp/openpilot-uv-cache uv run --frozen openpilot/tools/jotpluggler/jotpluggler --layout brikowski --data-dir \"$LOG_ROOT\" \"${input:jotplugglerArg}\"",
+      "command": "DATA_DIR=\"${LOG_ROOT:-$(.venv/bin/python -c 'import sys; sys.path.insert(0, \".agents\"); from private_paths import rlog_root; print(rlog_root())')}\" && UV_CACHE_DIR=/private/tmp/openpilot-uv-cache uv run --frozen openpilot/tools/jotpluggler/jotpluggler --layout brikowski --data-dir \"$DATA_DIR\" \"${input:jotplugglerArg}\"",
       "options": {
         "cwd": "${workspaceFolder}"
       },
@@ -139,7 +139,7 @@
     {
       "label": "Run Odyssey software checks",
       "type": "shell",
-      "command": "UV_CACHE_DIR=/private/tmp/openpilot-uv-cache uv sync --frozen --extra testing --extra submodules --inexact && .venv/bin/lefthook run pre-commit --force --no-auto-install && git diff --check && git -C opendbc_repo diff --check && .venv/bin/python -m pytest .agents/test_odyssey_long_rails.py .agents/test_sync_upstream.py -q && PATH=\"$PWD/.venv/bin:$PATH\" UV_CACHE_DIR=/private/tmp/openpilot-uv-cache opendbc_repo/test.sh && .venv/bin/python .agents/preflash.py",
+      "command": "UV_CACHE_DIR=/private/tmp/openpilot-uv-cache uv sync --frozen --extra testing --extra submodules --inexact && .venv/bin/lefthook run pre-commit --force --no-auto-install && git diff --check && git -C opendbc_repo diff --check && PATH=\"$PWD/.venv/bin:$PATH\" bash .agents/run_odyssey_ci.sh lint && PATH=\"$PWD/.venv/bin:$PATH\" PYTHON=\"$PWD/.venv/bin/python\" bash .agents/run_odyssey_ci.sh test && PATH=\"$PWD/.venv/bin:$PATH\" UV_CACHE_DIR=/private/tmp/openpilot-uv-cache opendbc_repo/test.sh",
       "options": {
         "cwd": "${workspaceFolder}"
       },

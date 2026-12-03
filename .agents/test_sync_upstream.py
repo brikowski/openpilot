@@ -226,9 +226,9 @@ def test_generated_lock_uses_the_completed_submodule_merge(repositories, tmp_pat
   binary.mkdir()
   uv = binary / 'uv'
   # A fixture resolver rejects invocation before the new dependency source is present.
-  uv.write_text('#!/usr/bin/env python3\nimport pathlib,subprocess\n'
-                f'assert subprocess.run(["git","-C","opendbc_repo","merge-base","--is-ancestor","{pin}","HEAD"]).returncode==0\n'
-                'assert pathlib.Path("opendbc_repo/parser").read_text()=="official pinned parser\\n"\n'
+  uv.write_text('#!/usr/bin/env python3\nimport pathlib,subprocess\n' +
+                f'assert subprocess.run(["git","-C","opendbc_repo","merge-base","--is-ancestor","{pin}","HEAD"]).returncode==0\n' +
+                'assert pathlib.Path("opendbc_repo/parser").read_text()=="official pinned parser\\n"\n' +
                 'pathlib.Path("uv.lock").write_text("resolved from merged manifests\\n")\n')
   uv.chmod(0o755)
   import os
@@ -253,11 +253,11 @@ def test_host_key_download_authenticates_with_the_job_token(tmp_path):
   binary = tmp_path / 'bin'
   binary.mkdir()
   curl = binary / 'curl'
-  curl.write_text('#!/usr/bin/env python3\nimport json,sys\n'
-                  'args=sys.argv[1:]\n'
-                  'if "--header" not in args or args[args.index("--header")+1] != "Authorization: Bearer test-actions-token":\n'
-                  '  raise SystemExit(22)\n'
-                  'assert args[-1] == "https://api.github.com/meta"\n'
+  curl.write_text('#!/usr/bin/env python3\nimport json,sys\n' +
+                  'args=sys.argv[1:]\n' +
+                  'if "--header" not in args or args[args.index("--header")+1] != "Authorization: Bearer test-actions-token":\n' +
+                  '  raise SystemExit(22)\n' +
+                  'assert args[-1] == "https://api.github.com/meta"\n' +
                   'print(json.dumps({"ssh_keys":["ssh-rsa ignored", "ssh-ed25519 test-host-key"]}))\n')
   curl.chmod(0o755)
   hosts = tmp_path / 'known_hosts'

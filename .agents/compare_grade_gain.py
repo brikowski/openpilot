@@ -10,6 +10,7 @@ from collections import deque
 
 import numpy as np
 
+from opendbc.car.honda.values import CarControllerParams
 from extract import load
 
 MATCH_LIMITS = np.array([2.0, 0.10, 0.015])
@@ -43,7 +44,7 @@ def grade_points(d, stride=10):
   t = np.asarray(d["t"], dtype=float)
   request = np.asarray(d["request"], dtype=float)
   gear = np.asarray(d["gear"], dtype=float)
-  base_gas = np.interp(request, [-0.2, 2.0], [0.0, 2000.0])
+  base_gas = np.interp(request, CarControllerParams.BOSCH_GAS_LOOKUP_BP, [0.0, 1600.0])
   stable_gear = np.ones(len(t), dtype=bool)
   for edge in np.flatnonzero(np.diff(gear, prepend=gear[0]) != 0):
     stable_gear[np.abs(t - t[edge]) < 1.5] = False

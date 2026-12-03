@@ -184,9 +184,11 @@ while advancing its counter. Alpha Long sends steering directly on bus 1: compar
 same-cycle `carOutput`. Neither comparison proves EPS acceptance or extra-count tracking benefit.
 
 After source, focused/fault-rejection, preflash and provenance checks pass, use the guarded
-deployment path for an authorized supervised test. Verify fresh offroad state before switching or
+deployment path ([tools/deploy_ody_op.sh](tools/deploy_ody_op.sh)) for an authorized supervised test. Verify fresh offroad state before switching or
 restarting the device. An offline or onroad device defers installation, not independent development.
 Verify installed root/child SHAs separately from process health and road behavior; a pushed commit
 or queued updater download is not installation. Keep rollback pairs reachable throughout.
+
+Task-specific procedures are also packaged as Antigravity workspace skills under `.agents/skills/`.
 
 The current exposure, decisions and exact rollback pair belong in Proton evidence, not this file.

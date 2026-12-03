@@ -6,6 +6,7 @@ private rlogs pulled from the device; qlog-rate data is detected and rate-sensit
 suppressed. The JSONL ledger is authoritative and this tool never edits tune-evidence.md.
 """
 import argparse
+import functools
 import json
 import os
 import re
@@ -410,7 +411,7 @@ SHADOW_WIND_MIN_VEGO = 15.0
 SHADOW_WIND_STEADY_AEGO = 0.30
 SHADOW_WIND_STEADY_PITCH_RATE = 0.003
 SHADOW_WIND_ACCEL_RAIL_MARGIN = 0.20
-SHADOW_WIND_GAS_MAX = 2000.0  # Odyssey-specific BOSCH_GAS_LOOKUP_V upper value
+SHADOW_WIND_GAS_MAX = 2000.0  # Retired historical windfactor shadow constant (current Odyssey lookup is [0, 1600])
 SHADOW_WIND_GAS_RAIL_MARGIN = 100.0
 
 # --- coverage / driver interventions (session 2026-07-26) ---
@@ -660,14 +661,49 @@ def domain_achieved_following_metrics(requested, achieved, speed, domain, dt):
   return out
 
 
+MILD_CREEP_DESCENDANT_ANCHOR = "b2536a54650b"
+OPENDBC_REPO = Path(__file__).resolve().parent.parent / "opendbc_repo"
+_HEX_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+
+
+@functools.lru_cache(maxsize=256)
+def _is_current_mild_creep_commit(commit: str) -> bool:
+  """Recognize descendants of MILD_CREEP_DESCENDANT_ANCHOR whose carcontroller invariants still hold."""
+  if commit in MILD_CREEP_BRAKE_COMMITS:
+    return True
+  if not commit or not _HEX_SHA_RE.fullmatch(commit) or not OPENDBC_REPO.is_dir():
+    return False
+  ancestor = subprocess.run(
+    ["git", "-C", str(OPENDBC_REPO), "merge-base", "--is-ancestor", MILD_CREEP_DESCENDANT_ANCHOR, commit],
+    capture_output=True, text=True, check=False,
+  )
+  if ancestor.returncode != 0:
+    return False
+  shown = subprocess.run(
+    ["git", "-C", str(OPENDBC_REPO), "show", f"{commit}:opendbc/car/honda/carcontroller.py"],
+    capture_output=True, text=True, check=False,
+  )
+  if shown.returncode != 0:
+    return False
+  src = shown.stdout
+  return (
+    "ODYSSEY_ROAD_BRAKE_ENTRY = -0.30" in src
+    and "def odyssey_creep_brake_accel" in src
+    and "np.interp(accel, [-0.8, -0.3, -0.1, 0.0], [0.0, -0.25, -0.25, 0.0])" in src
+    and "np.interp(speed, [1.0, 2.0], [1.0, 0.0])" in src
+    and "ODYSSEY_BRAKE_GRADE_GAIN" not in src
+  )
+
+
 def _domain_model(opendbc_commit, requested, speed, pitch, windfactor, dt):
   """Return the source-matched fallback entry input and threshold, without learned-state replay."""
   commit = (opendbc_commit or "")[:12]
-  if commit in THREE_DOMAIN_COMMITS:
+  mild_creep = _is_current_mild_creep_commit(commit)
+  if commit in THREE_DOMAIN_COMMITS or mild_creep:
     road_entry = THREE_DOMAIN_ROAD_BRAKE_ENTRY_BY_COMMIT.get(commit, THREE_DOMAIN_ROAD_BRAKE_ENTRY)
     entry_threshold = np.where(speed < LOW_SPEED_DOMAIN_VEGO, 0.0, road_entry)
     note = ("raw fallback entry with response-qualified coast braking and active-brake release"
-            if commit in COAST_RESPONSE_BRAKE_ENTRY_COMMITS else
+            if commit in COAST_RESPONSE_BRAKE_ENTRY_COMMITS or mild_creep else
             "raw entry with response-qualified active-brake release" if commit in RESPONSE_QUALIFIED_BRAKE_RELEASE_COMMITS
             else "raw three-domain coast split")
     return requested, entry_threshold, True, note
@@ -691,6 +727,8 @@ def _has_learner_telemetry(opendbc_commit):
 def _brake_passthrough_expected(opendbc_commit):
   """Whether every brake-domain frame should carry the raw controller request."""
   commit = (opendbc_commit or "")[:12]
+  if _is_current_mild_creep_commit(commit):
+    return False
   return (commit in RAW_DOMAIN_COMMITS | THREE_DOMAIN_COMMITS
           and commit not in LOW_SPEED_BRAKE_PID_COMMITS | BRAKE_ONSET_RATE_LIMIT_COMMITS | BRAKE_GRADE_TRANSLATION_COMMITS |
                   CREEP_BRAKE_TRANSLATION_COMMITS)
@@ -702,13 +740,14 @@ def _expected_brake_command(opendbc_commit, requested, speed, pitch, pid, brake_
   requested = np.asarray(requested, dtype=float)
   expected = requested.copy()
   commit = (opendbc_commit or "")[:12]
-  if commit not in BRAKE_GRADE_TRANSLATION_COMMITS | CREEP_BRAKE_TRANSLATION_COMMITS:
+  mild_creep = _is_current_mild_creep_commit(commit)
+  if commit not in BRAKE_GRADE_TRANSLATION_COMMITS | CREEP_BRAKE_TRANSLATION_COMMITS and not mild_creep:
     return expected, np.zeros(len(expected), dtype=bool), False
 
-  if commit in RAW_ROAD_BRAKE_COMMITS:
+  if commit in RAW_ROAD_BRAKE_COMMITS or mild_creep:
     expected = np.clip(expected, HondaParams.BOSCH_ACCEL_MIN, HondaParams.BOSCH_ACCEL_MAX)
   eligible = np.zeros(len(expected), dtype=bool)
-  if commit in BRAKE_GRADE_TRANSLATION_COMMITS:
+  if commit in BRAKE_GRADE_TRANSLATION_COMMITS and not mild_creep:
     pitch = np.asarray(pitch, dtype=float)
     if commit in INVALID_PITCH_RESET_COMMITS:
       filtered_pitch = np.empty_like(pitch)
@@ -730,13 +769,13 @@ def _expected_brake_command(opendbc_commit, requested, speed, pitch, pid, brake_
     if commit in REQUEST_BOUNDED_BRAKE_GRADE_COMMITS:
       translated = np.where(requested < 0.0, translated, requested)
     expected[eligible] = np.clip(translated[eligible], HondaParams.BOSCH_ACCEL_MIN, HondaParams.BOSCH_ACCEL_MAX)
-  if commit in CREEP_BRAKE_TRANSLATION_COMMITS:
-    state_eligible = True if commit in CREEP_BRAKE_CONTINUITY_COMMITS else np.asarray(pid, dtype=bool)
+  if commit in CREEP_BRAKE_TRANSLATION_COMMITS or mild_creep:
+    state_eligible = True if (commit in CREEP_BRAKE_CONTINUITY_COMMITS or mild_creep) else np.asarray(pid, dtype=bool)
     creep = (np.asarray(speed) >= 0.0) & (np.asarray(speed) < 2.0) & state_eligible & \
             np.asarray(brake_request, dtype=bool) & ~np.asarray(gas_pressed, dtype=bool) & \
             ~np.asarray(brake_pressed, dtype=bool) & (requested > -0.8) & (requested < 0.0)
     correction = (np.interp(requested, [-0.8, -0.3, -0.1, 0.0], [0.0, -0.25, -0.25, 0.0])
-                  if commit in MILD_CREEP_BRAKE_COMMITS else np.interp(requested, [-0.8, -0.3, 0.0], [0.0, -0.25, 0.0]))
+                  if (commit in MILD_CREEP_BRAKE_COMMITS or mild_creep) else np.interp(requested, [-0.8, -0.3, 0.0], [0.0, -0.25, 0.0]))
     expected[creep] += correction[creep] * np.interp(np.asarray(speed)[creep], [1.0, 2.0], [1.0, 0.0])
     eligible |= creep
   return expected, eligible, True
@@ -999,7 +1038,7 @@ def analyze(msgs, platform, alpha_longitudinal=None):
   provenance = _provenance(msgs)
   r.update(provenance)
   if not r["provenance_exact"]:
-    r["notes"].append("PROVENANCE INCOMPLETE: exact clean parent/opendbc/model identity was not "
+    r["notes"].append("PROVENANCE INCOMPLETE: exact clean parent/opendbc/model identity was not " +
                       "resolvable from initData and the local object store.")
 
   # --- gather series on their native timebases ---
@@ -1062,15 +1101,15 @@ def analyze(msgs, platform, alpha_longitudinal=None):
   r["co_rate_hz"] = _rate(t_co)
   r["qlog_fallback"] = bool(min(r["cc_rate_hz"], r["co_rate_hz"]) < NATIVE_RATE_MIN)
   if len(t_cc) < 100 or len(t_co) < 50 or len(t_cs) < 50:
-    r["notes"].append("SPARSE LOG: too few carControl/carOutput/carState frames. "
+    r["notes"].append("SPARSE LOG: too few carControl/carOutput/carState frames. " +
                       "Convergence numbers are indicative only.")
   if r["qlog_fallback"]:
     r["notes"].append(
-      f"QLOG FALLBACK ({r['cc_rate_hz']:.0f}Hz carControl, {r['co_rate_hz']:.0f}Hz carOutput vs "
-      f"100Hz native). Rate-dependent checks are SUPPRESSED, not merely flagged: jerk needs a "
-      f"{JERK_WIN_S}s window (one sample at 10Hz), domain chatter needs 100Hz sendcan (qlog keeps "
-      f"1 in 139) and kickdown needs raw can (~3 msgs/segment). Convergence, coverage and "
-      f"intervention numbers remain valid.")
+      f"QLOG FALLBACK ({r['cc_rate_hz']:.0f}Hz carControl, {r['co_rate_hz']:.0f}Hz carOutput vs " +
+      "100Hz native). Rate-dependent checks are SUPPRESSED, not merely flagged: jerk needs a " +
+      f"{JERK_WIN_S}s window (one sample at 10Hz), domain chatter needs 100Hz sendcan (qlog keeps " +
+      "1 in 139) and kickdown needs raw can (~3 msgs/segment). Convergence, coverage and " +
+      "intervention numbers remain valid.")
 
   # everything onto the carControl timebase (the 100Hz control grid)
   grid = t_cc
@@ -1151,8 +1190,8 @@ def analyze(msgs, platform, alpha_longitudinal=None):
   r["vego_max"] = float(np.nanmax(vego)) if len(vego) else 0.0
   thin = r["engaged_min"] < THIN_ENGAGED_MIN
   if thin:
-    r["notes"].append(f"LIMITED RATE EXPOSURE: {r['engaged_min']:.1f} min engaged; "
-                      f"rate-based checks are reported but not graded. Individual events remain evidence.")
+    r["notes"].append(f"LIMITED RATE EXPOSURE: {r['engaged_min']:.1f} min engaged; " +
+                      "rate-based checks are reported but not graded. Individual events remain evidence.")
 
   # Vehicle tracking uses the car-port input; plan tracking uses longcontrol's exact consumed input.
   # Older ledger rows may use publication timing. Reference coverage identifies resolved cycles.
@@ -1758,7 +1797,7 @@ def _following(msgs, grid, requested, active, pid, pitch, vego, gaspressed, brak
       switch_accel, entry_threshold, requested, aego, BR, active,
       dt=dt,
     ))
-  if model_valid and source_commit in RESPONSE_QUALIFIED_BRAKE_RELEASE_COMMITS:
+  if model_valid and (source_commit in RESPONSE_QUALIFIED_BRAKE_RELEASE_COMMITS or _is_current_mild_creep_commit(source_commit)):
     if len(cycle) >= 2:
       _, cycle_entry, cycle_model_valid, _ = _domain_model(
         opendbc_commit, cycle[:, 1], cycle[:, 3], cycle[:, 4], np.ones(len(cycle)),
@@ -1882,26 +1921,26 @@ def verdicts(r):
   if r["track_rms"] is not None:
     add("track RMS |aEgo-carControl|", r["track_rms"] <= TRACK_RMS_LIMIT,
         f"{r['track_rms']:.3f} (<= {TRACK_RMS_LIMIT})"
-        + (f"; vs planner aTarget {r['track_rms_plan']:.3f}, longcontrol override "
+        + (f"; vs planner aTarget {r['track_rms_plan']:.3f}, longcontrol override " +
            f"{r['plan_override_rms']:.3f}" if r.get("plan_override_rms") is not None else ""))
   if r["passthrough_rms"] is not None:
     add("passthrough RMS", r["passthrough_rms"] <= PASSTHROUGH_RMS_LIMIT, f"{r['passthrough_rms']:.3f} (<= {PASSTHROUGH_RMS_LIMIT})")
   if r.get("lat_active_sec") is not None:
     add("lateral telemetry (diagnostic)", True,
-        f"{r['lat_active_sec'] / 60.0:.1f} active min; request/output abs p95 "
-        f"{r['lat_request_abs_p95']:.3f}/{r.get('lat_output_abs_p95', float('nan')):.3f}; "
-        f"controller CAN abs p95/max {r.get('lat_output_torque_can_abs_p95', float('nan')):.0f}/"
-        f"{r.get('lat_output_torque_can_abs_max', float('nan')):.0f}; "
-        f"saturated {r['lat_saturated_frac'] * 100.0:.1f}%, "
+        f"{r['lat_active_sec'] / 60.0:.1f} active min; request/output abs p95 " +
+        f"{r['lat_request_abs_p95']:.3f}/{r.get('lat_output_abs_p95', float('nan')):.3f}; " +
+        f"controller CAN abs p95/max {r.get('lat_output_torque_can_abs_p95', float('nan')):.0f}/" +
+        f"{r.get('lat_output_torque_can_abs_max', float('nan')):.0f}; " +
+        f"saturated {r['lat_saturated_frac'] * 100.0:.1f}%, " +
         f"steer overrides {r['steering_override_events']}, faults {r['steer_fault_events']}")
   if r.get("lat_direct_sent_frames"):
     paired = r["lat_direct_paired_frames"]
     direct_max = (f"{r['lat_direct_sent_max_abs']:.0f}" if r["lat_direct_sent_max_abs"] is not None else "n/a")
     add("lateral direct TX (diagnostic)", True,
-        f"{paired}/{r['lat_direct_sent_frames']} bus-1 sends paired to carOutput; "
-        f"{r['lat_direct_extended_frames']} active frames >{ODYSSEY_STOCK_LKA_MAX}, "
+        f"{paired}/{r['lat_direct_sent_frames']} bus-1 sends paired to carOutput; " +
+        f"{r['lat_direct_extended_frames']} active frames >{ODYSSEY_STOCK_LKA_MAX}, " +
         f"active max {direct_max}; "
-        + (f"exact {r['lat_direct_exact_frac'] * 100.0:.2f}%, "
+        + (f"exact {r['lat_direct_exact_frac'] * 100.0:.2f}%, " +
            f"MAE {r['lat_direct_mae']:.3f} counts" if paired else "no bounded output pairs"))
   if r.get("lat_radar_forward_observed_frames"):
     cap_sec = r.get("lat_radar_forward_cap_stable_sec") or 0.0
@@ -1910,7 +1949,7 @@ def verdicts(r):
     output_extended = r.get("lat_radar_forward_extended_output_sec") or 0.0
     detail = f"{r['lat_radar_forward_observed_frames']} fresh ZOH observations; "
     if cap_gain is not None:
-      detail += (f"constant command >=2559 {cap_sec:.2f}s, median gain {cap_gain:.3f}; "
+      detail += (f"constant command >=2559 {cap_sec:.2f}s, median gain {cap_gain:.3f}; " +
                  f">2560 controller/radar {source_extended:.2f}/{output_extended:.2f}s; ")
     else:
       detail += "insufficient constant high-command exposure for forwarding gain; "
@@ -1918,9 +1957,9 @@ def verdicts(r):
     add("lateral radar forwarding (diagnostic)", True, detail)
   if r.get("lat_model_rms") is not None:
     add("lateral model tracking (diagnostic)", True,
-        f"actual-desired lateral accel RMS {r['lat_model_rms']:.3f}, "
-        f"mean {r['lat_model_mean']:+.3f} m/s^2; steering angle/rate abs p95 "
-        f"{r.get('steering_angle_abs_p95', float('nan')):.1f}/"
+        f"actual-desired lateral accel RMS {r['lat_model_rms']:.3f}, " +
+        f"mean {r['lat_model_mean']:+.3f} m/s^2; steering angle/rate abs p95 " +
+        f"{r.get('steering_angle_abs_p95', float('nan')):.1f}/" +
         f"{r.get('steering_rate_abs_p95', float('nan')):.1f}")
   if r.get("lat_high_authority_sec") is not None:
     add("lateral high-authority following (diagnostic)", True,
@@ -1945,16 +1984,16 @@ def verdicts(r):
     eligible = r["windf_shadow_eligible_min"]
     if eligible > 0.0:
       add("windfactor shadow (offline)", True,
-          f"{eligible:.1f} eligible min, {r['windf_shadow_start']:.2f}->{r['windf_shadow_end']:.2f} "
-          f"[{r['windf_shadow_min']:.2f},{r['windf_shadow_max']:.2f}], observed error mean "
-          f"{r['windf_shadow_error_mean']:+.3f} RMS {r['windf_shadow_error_rms']:.3f} m/s^2 "
+          f"{eligible:.1f} eligible min, {r['windf_shadow_start']:.2f}->{r['windf_shadow_end']:.2f} " +
+          f"[{r['windf_shadow_min']:.2f},{r['windf_shadow_max']:.2f}], observed error mean " +
+          f"{r['windf_shadow_error_mean']:+.3f} RMS {r['windf_shadow_error_rms']:.3f} m/s^2 " +
           "[frozen response - not a command A/B]")
     else:
       add("windfactor shadow (offline)", True, "0.0 eligible min - no identifiable steady gas window")
   if "rail_hi_frac" in r:
     rail_bad = max(r["rail_hi_frac"], r["rail_lo_frac"]) > RAIL_FRAC_FLAG
     add("accel rail saturation", not rail_bad,
-        f"{r['rail_hi_frac']*100:.1f}% pinned at +{HondaParams.BOSCH_ACCEL_MAX:.1f}, "
+        f"{r['rail_hi_frac']*100:.1f}% pinned at +{HondaParams.BOSCH_ACCEL_MAX:.1f}, " +
         f"{r['rail_lo_frac']*100:.1f}% at {HondaParams.BOSCH_ACCEL_MIN:.1f} m/s^2",
         status="planner asking past the interface rails (learner freezes at accel max)" if rail_bad else None)
 
@@ -1964,17 +2003,17 @@ def verdicts(r):
   suffix = " [thin sample - not graded]" if thin else ""
   if "override_rate" in r:
     add("gas overrides", thin or r["override_rate"] <= OVERRIDE_RATE_FLAG,
-        f"{r['override_events']} events of {r.get('gas_presses', 'unknown')} gas presses, {r['override_rate']:.1f}/10min engaged "
+        f"{r['override_events']} events of {r.get('gas_presses', 'unknown')} gas presses, {r['override_rate']:.1f}/10min engaged " +
         f"({r['override_frac']*100:.1f}% of engaged frames){suffix}",
         status="driver adding gas repeatedly - inspect commanded and achieved motion" if not thin and r["override_rate"] > OVERRIDE_RATE_FLAG else None)
     add("brake takeovers", thin or r["takeover_rate"] <= TAKEOVER_RATE_FLAG,
-        f"{r['takeover_events']} events of {r.get('brake_presses', 0)} brake presses, "
+        f"{r['takeover_events']} events of {r.get('brake_presses', 0)} brake presses, " +
         f"{r['takeover_rate']:.1f}/10min engaged{suffix}",
         status="driver braking near engagement repeatedly - inspect intent and command path" if not thin and r["takeover_rate"] > TAKEOVER_RATE_FLAG else None)
 
   if r.get("overshoot_frac") is not None:
     add("port-added braking", r["overshoot_frac"] <= OVERSHOOT_FRAC_FLAG,
-        f"{r['overshoot_frac']*100:.1f}% native brake frames still adding past target "
+        f"{r['overshoot_frac']*100:.1f}% native brake frames still adding past target " +
         f"(addon mean {r.get('addon_mean', 0):+.3f}; achieved deceleration beyond wire {r.get('honda_bite_frac', 0)*100:.1f}%; actuator unverified)",
         status="car port added brake authority" if r["overshoot_frac"] > OVERSHOOT_FRAC_FLAG else None)
   add("creep at stop", r["creep_frames"] < CREEP_MIN_FRAMES,
@@ -1995,7 +2034,7 @@ def verdicts(r):
     # Never flags: this reports wire command shape separately from the planner input and achieved
     # response, without assuming a particular shaping mechanism.
     add("wire jerk (A/B readout)", True,
-        f"peak {r['wire_jerk_max']:.2f}, p99 {r['wire_jerk_p99']:.2f}, "
+        f"peak {r['wire_jerk_max']:.2f}, p99 {r['wire_jerk_p99']:.2f}, " +
         f"onset mean {r['wire_jerk_onset_mean']:.2f} m/s^3 over {r['wire_jerk_onsets']} onsets")
 
   # --- MODEL FOLLOWING: did the wire carry what CarController was asked? ---
@@ -2018,13 +2057,13 @@ def verdicts(r):
     if translation_rms is not None:
       delta_median = r.get("brake_translation_delta_median")
       delta_detail = ("no eligible delta" if delta_median is None else
-                      f"delta median/range {delta_median:+.3f} "
+                      f"delta median/range {delta_median:+.3f} " +
                       f"[{r['brake_translation_delta_min']:+.3f},{r['brake_translation_delta_max']:+.3f}]")
-      translation_detail = (f"; raw RMS/mean {r['follow_brake_rms']:.4f}/{r['follow_brake_mean']:+.4f}; "
+      translation_detail = (f"; raw RMS/mean {r['follow_brake_rms']:.4f}/{r['follow_brake_mean']:+.4f}; " +
                             f"translation {r['brake_translation_sec']:.2f}s, {delta_detail}")
     add("following - brake domain", graded_rms <= brake_limit,
-        f"source-matched RMS {graded_rms:.4f}, mean "
-        f"{(r.get('brake_expected_wire_mean') if translation_rms is not None else r['follow_brake_mean']):+.4f} m/s2 "
+        f"source-matched RMS {graded_rms:.4f}, mean " +
+        f"{(r.get('brake_expected_wire_mean') if translation_rms is not None else r['follow_brake_mean']):+.4f} m/s2 " +
         f"({r['brake_domain_frac']*100:.0f}% of engaged frames; <= {brake_limit:.2f}){translation_detail}",
         status="brake command diverging beyond its source-matched bound" if graded_rms > brake_limit else None)
   for prefix in ("gas", "brake"):
@@ -2043,12 +2082,12 @@ def verdicts(r):
   if r.get("under_set_speed_sec") is not None:
     if r["under_set_speed_events"]:
       add("under-set speed (diagnostic)", True,
-          f"{r['under_set_speed_sec']:.2f}s over {r['under_set_speed_events']} event(s), "
-          f"longest {r['under_set_speed_longest']:.2f}s; gap "
-          f"{r['under_set_speed_gap_median'] * 2.237:.2f} mph, request "
-          f"{r['under_set_speed_request_median']:+.3f}, aEgo "
-          f"{r['under_set_speed_aego_median']:+.3f}, pitch "
-          f"{r['under_set_speed_pitch_median']:+.3f} rad; response error "
+          f"{r['under_set_speed_sec']:.2f}s over {r['under_set_speed_events']} event(s), " +
+          f"longest {r['under_set_speed_longest']:.2f}s; gap " +
+          f"{r['under_set_speed_gap_median'] * 2.237:.2f} mph, request " +
+          f"{r['under_set_speed_request_median']:+.3f}, aEgo " +
+          f"{r['under_set_speed_aego_median']:+.3f}, pitch " +
+          f"{r['under_set_speed_pitch_median']:+.3f} rad; response error " +
           f"{r['under_set_speed_response_error_mean']:+.3f} m/s^2")
     else:
       add("under-set speed (diagnostic)", True,
@@ -2056,12 +2095,12 @@ def verdicts(r):
   if r.get("level_positive_sec") is not None:
     if r["level_positive_events"]:
       add("near-level positive response (diagnostic)", True,
-          f"{r['level_positive_sec']:.2f}s over {r['level_positive_events']} event(s), "
-          f"longest {r['level_positive_longest']:.2f}s; request "
-          f"{r['level_positive_request_median']:+.3f}, aEgo "
-          f"{r['level_positive_aego_median']:+.3f}, pitch "
-          f"{r['level_positive_pitch_median']:+.3f} rad; response error "
-          f"{r['level_positive_response_error_mean']:+.3f} m/s^2, wire RMS "
+          f"{r['level_positive_sec']:.2f}s over {r['level_positive_events']} event(s), " +
+          f"longest {r['level_positive_longest']:.2f}s; request " +
+          f"{r['level_positive_request_median']:+.3f}, aEgo " +
+          f"{r['level_positive_aego_median']:+.3f}, pitch " +
+          f"{r['level_positive_pitch_median']:+.3f} rad; response error " +
+          f"{r['level_positive_response_error_mean']:+.3f} m/s^2, wire RMS " +
           f"{r['level_positive_wire_rms']:.3f}")
     else:
       add("near-level positive response (diagnostic)", True,
@@ -2086,19 +2125,19 @@ def verdicts(r):
   if r.get("low_speed_conflict_sec") is not None:
     conflict_bad = r["low_speed_conflict_sec"] > LOW_SPEED_CONFLICT_SEC_FLAG
     add("low-speed brake/accel conflict", not conflict_bad,
-        f"{r['low_speed_conflict_sec']:.2f}s over {r['low_speed_conflict_events']} event(s), "
+        f"{r['low_speed_conflict_sec']:.2f}s over {r['low_speed_conflict_events']} event(s), " +
         f"worst wire-request {r['low_speed_conflict_worst']:+.2f} m/s^2",
         status="BRAKE_REQUEST latched with gas inactive against a positive start request" if conflict_bad else None)
   if r.get("reengagement_stale_sec") is not None:
     stale_bad = r["reengagement_stale_sec"] > REENGAGE_STALE_SEC_FLAG
     add("re-engagement brake lifecycle", not stale_bad,
-        f"{r['reengagement_events']} engagement(s), {r['reengagement_stale_sec']:.2f}s stale brake "
-        f"over {r['reengagement_stale_events']} event(s), worst "
+        f"{r['reengagement_events']} engagement(s), {r['reengagement_stale_sec']:.2f}s stale brake " +
+        f"over {r['reengagement_stale_events']} event(s), worst " +
         f"{r['reengagement_stale_worst']:+.2f} m/s^2",
         status="brake command leaked across inactive control" if stale_bad else None)
   if r.get("gas_handoff_events"):
     add("gas handoff command (diagnostic)", True,
-        f"{r['gas_handoff_events']} inactive-to-live handoff(s), largest first command "
+        f"{r['gas_handoff_events']} inactive-to-live handoff(s), largest first command " +
         f"{r['gas_handoff_max']:.0f} counts (no calibrated handoff limit)")
   if r.get("gas_reentry_pulse_events") is not None:
     duration = (f"{r['gas_reentry_pulse_duration_median']:.2f}s"
@@ -2108,18 +2147,18 @@ def verdicts(r):
     entry_request = (f"{r['gas_reentry_pulse_entry_request_max']:+.3f} m/s^2"
                      if r.get("gas_reentry_pulse_entry_request_max") is not None else "n/a")
     add("gas re-entry pulses (diagnostic)", True,
-        f"{r['gas_reentry_pulse_events']} coast re-entry(s), "
-        f"{r['gas_reentry_pulse_short_events']} under {GAS_REENTRY_PULSE_MAX_S:.1f}s, "
-        f"{r['gas_reentry_pulse_tiny_short_events']} tiny-request short pulse(s) "
-        f"(<= {GAS_REENTRY_PULSE_ENTRY_MAX:+.2f} m/s^2); median {duration}, "
-        f"tiny median {tiny_duration}, max entry request {entry_request} "
-        f"(no calibrated limit)")
+        f"{r['gas_reentry_pulse_events']} coast re-entry(s), " +
+        f"{r['gas_reentry_pulse_short_events']} under {GAS_REENTRY_PULSE_MAX_S:.1f}s, " +
+        f"{r['gas_reentry_pulse_tiny_short_events']} tiny-request short pulse(s) " +
+        f"(<= {GAS_REENTRY_PULSE_ENTRY_MAX:+.2f} m/s^2); median {duration}, " +
+        f"tiny median {tiny_duration}, max entry request {entry_request} " +
+        "(no calibrated limit)")
   if r.get("uphill_near_zero_gas_step_events") is not None:
     median = (f"{r['uphill_near_zero_gas_step_median']:.0f}"
               if r.get("uphill_near_zero_gas_step_median") is not None else "n/a")
     add("uphill near-zero live-gas steps (diagnostic)", True,
-        f"{r['uphill_near_zero_gas_step_events']} step(s) over "
-        f"{r['uphill_near_zero_gas_exposure_sec']:.1f}s eligible adjacent samples; "
+        f"{r['uphill_near_zero_gas_step_events']} step(s) over " +
+        f"{r['uphill_near_zero_gas_exposure_sec']:.1f}s eligible adjacent samples; " +
         f"median jump {median} counts (no calibrated comfort limit)")
   for band, label in (("transition", "-0.20..-0.10"), ("near_zero", "-0.10..0")):
     events = r.get(f"uphill_negative_{band}_events")
@@ -2129,13 +2168,13 @@ def verdicts(r):
         return format(measured, spec) if measured is not None else "n/a"
 
       add(f"uphill negative live-gas {label} tracking (diagnostic)", True,
-          f"{events} event(s), {r[f'uphill_negative_{band}_sec']:.2f}s exposure; "
-          f"median request/pitch/gas {value(band, 'request_median', '+.3f')} m/s^2 / "
-          f"{value(band, 'pitch_median', '+.4f')} rad / "
-          f"{value(band, 'gas_median', '.0f')} counts; "
-          f"aEgo(t+0.6s)-request mean/median/RMS "
-          f"{value(band, 'response_error_mean', '+.3f')}/"
-          f"{value(band, 'response_error_median', '+.3f')}/"
+          f"{events} event(s), {r[f'uphill_negative_{band}_sec']:.2f}s exposure; " +
+          f"median request/pitch/gas {value(band, 'request_median', '+.3f')} m/s^2 / " +
+          f"{value(band, 'pitch_median', '+.4f')} rad / " +
+          f"{value(band, 'gas_median', '.0f')} counts; " +
+          "aEgo(t+0.6s)-request mean/median/RMS " +
+          f"{value(band, 'response_error_mean', '+.3f')}/" +
+          f"{value(band, 'response_error_median', '+.3f')}/" +
           f"{value(band, 'response_error_rms', '.3f')} m/s^2 (unmatched route readout)")
   for band in ("moderate", "high"):
     episodes = r.get(f"uphill_{band}_episodes")
@@ -2145,8 +2184,8 @@ def verdicts(r):
       wire = r.get(f"uphill_{band}_wire_rms")
       wire_text = f"{wire:.3f}" if wire is not None else "n/a"
       add(f"uphill {band} request tracking (diagnostic)", True,
-          f"{episodes} episode(s), {r[f'uphill_{band}_sec']:.1f}s settled gas exposure; "
-          f"median aEgo-carControl {response_text}, wire-request RMS {wire_text} m/s^2 "
+          f"{episodes} episode(s), {r[f'uphill_{band}_sec']:.1f}s settled gas exposure; " +
+          f"median aEgo-carControl {response_text}, wire-request RMS {wire_text} m/s^2 " +
           "(unmatched route readout)")
   if r.get("active_zero_gas_sec") is not None:
     request_min = (f"{r['active_zero_gas_request_min']:+.3f}"
@@ -2158,16 +2197,16 @@ def verdicts(r):
     response_rms = (f"{r['active_zero_gas_response_error_rms']:.3f}"
                     if r.get("active_zero_gas_response_error_rms") is not None else "n/a")
     add("active-zero gas (diagnostic)", True,
-        f"{r['active_zero_gas_sec']:.2f}s over {r['active_zero_gas_events']} event(s), "
-        f"{r['active_zero_gas_short_events']} under {ACTIVE_ZERO_GAS_SHORT_S:.1f}s, "
-        f"longest {r['active_zero_gas_longest']:.2f}s; request {request_min}..{request_max} m/s^2, "
+        f"{r['active_zero_gas_sec']:.2f}s over {r['active_zero_gas_events']} event(s), " +
+        f"{r['active_zero_gas_short_events']} under {ACTIVE_ZERO_GAS_SHORT_S:.1f}s, " +
+        f"longest {r['active_zero_gas_longest']:.2f}s; request {request_min}..{request_max} m/s^2, " +
         f"aEgo-request mean/RMS {response_mean}/{response_rms} m/s^2 (no calibrated limit)")
   if r.get("negative_request_gas_sec") is not None:
     request_min = (f"{r['negative_request_gas_request_min']:+.3f} m/s^2"
                    if r.get("negative_request_gas_request_min") is not None else "n/a")
     add("negative-request live gas (diagnostic)", True,
-        f"{r['negative_request_gas_sec']:.2f}s over {r['negative_request_gas_events']} event(s), "
-        f"longest {r['negative_request_gas_longest']:.2f}s; request min {request_min} "
+        f"{r['negative_request_gas_sec']:.2f}s over {r['negative_request_gas_events']} event(s), " +
+        f"longest {r['negative_request_gas_longest']:.2f}s; request min {request_min} " +
         f"(threshold < {NEGATIVE_REQUEST_GAS_THRESHOLD:+.2f} m/s^2; no calibrated limit)")
   if r.get("gas_bridge_sec") is not None:
     def bridge_metric(name, signed=False):
@@ -2178,18 +2217,18 @@ def verdicts(r):
 
     lifecycle_bad = r["gas_bridge_brake_overlap_sec"] > 0.0 or r["gas_bridge_low_speed_sec"] > 0.0
     add("negative-live gas bridge", not lifecycle_bad,
-        f"{r['gas_bridge_sec']:.2f}s over {r['gas_bridge_events']} event(s), longest "
-        f"{r['gas_bridge_longest']:.2f}s; request "
-        f"{bridge_metric('gas_bridge_request_min', True)}.."
-        f"{bridge_metric('gas_bridge_request_max', True)} m/s^2; aEgo-request mean/median/RMS "
-        f"{bridge_metric('gas_bridge_response_error_mean', True)}/"
-        f"{bridge_metric('gas_bridge_response_error_median', True)}/"
-        f"{bridge_metric('gas_bridge_response_error_rms')} m/s^2; bridge jerk RMS/p95 "
-        f"{bridge_metric('gas_bridge_felt_jerk_rms')}/"
-        f"{bridge_metric('gas_bridge_felt_jerk_p95')} m/s^3; "
-        f"{r['gas_bridge_exit_events']} positive exit(s), jerk median/p90 "
-        f"{bridge_metric('gas_bridge_exit_jerk_median')}/"
-        f"{bridge_metric('gas_bridge_exit_jerk_p90')} m/s^3; brake/low-speed overlap "
+        f"{r['gas_bridge_sec']:.2f}s over {r['gas_bridge_events']} event(s), longest " +
+        f"{r['gas_bridge_longest']:.2f}s; request " +
+        f"{bridge_metric('gas_bridge_request_min', True)}.." +
+        f"{bridge_metric('gas_bridge_request_max', True)} m/s^2; aEgo-request mean/median/RMS " +
+        f"{bridge_metric('gas_bridge_response_error_mean', True)}/" +
+        f"{bridge_metric('gas_bridge_response_error_median', True)}/" +
+        f"{bridge_metric('gas_bridge_response_error_rms')} m/s^2; bridge jerk RMS/p95 " +
+        f"{bridge_metric('gas_bridge_felt_jerk_rms')}/" +
+        f"{bridge_metric('gas_bridge_felt_jerk_p95')} m/s^3; " +
+        f"{r['gas_bridge_exit_events']} positive exit(s), jerk median/p90 " +
+        f"{bridge_metric('gas_bridge_exit_jerk_median')}/" +
+        f"{bridge_metric('gas_bridge_exit_jerk_p90')} m/s^3; brake/low-speed overlap " +
         f"{r['gas_bridge_brake_overlap_sec']:.2f}/{r['gas_bridge_low_speed_sec']:.2f}s",
         status="negative live gas escaped its road-speed non-brake boundary" if lifecycle_bad else None)
   if r.get("gas_release_band_coast_sec") is not None:
@@ -2200,19 +2239,19 @@ def verdicts(r):
       return f"{value:+.3f}" if signed else f"{value:.3f}"
 
     add("active-gas release band response (diagnostic)", True,
-        f"{r['gas_release_band_coast_sec']:.2f}s/{r['gas_release_band_coast_events']} sustained "
-        f"coast episode(s), aEgo-request mean/median/RMS "
-        f"{metric('gas_release_band_coast_error_mean', True)}/"
-        f"{metric('gas_release_band_coast_error_median', True)}/"
-        f"{metric('gas_release_band_coast_error_rms')} m/s^2; "
-        f"coast speed/pitch median {metric('gas_release_band_coast_speed_median')}/"
-        f"{metric('gas_release_band_coast_pitch_median', True)}; "
-        f"{r['gas_release_band_gas_sec']:.2f}s/{r['gas_release_band_gas_events']} sustained gas "
-        f"episode(s), gas mean {metric('gas_release_band_gas_error_mean', True)} m/s^2; "
-        f"gas speed/pitch median {metric('gas_release_band_gas_speed_median')}/"
-        f"{metric('gas_release_band_gas_pitch_median', True)} "
-        f"(request {GAS_RELEASE_BAND_REQUEST_MIN:+.2f}..{GAS_RELEASE_BAND_REQUEST_MAX:+.2f} m/s^2; "
-        f"no calibrated limit)")
+        f"{r['gas_release_band_coast_sec']:.2f}s/{r['gas_release_band_coast_events']} sustained " +
+        "coast episode(s), aEgo-request mean/median/RMS " +
+        f"{metric('gas_release_band_coast_error_mean', True)}/" +
+        f"{metric('gas_release_band_coast_error_median', True)}/" +
+        f"{metric('gas_release_band_coast_error_rms')} m/s^2; " +
+        f"coast speed/pitch median {metric('gas_release_band_coast_speed_median')}/" +
+        f"{metric('gas_release_band_coast_pitch_median', True)}; " +
+        f"{r['gas_release_band_gas_sec']:.2f}s/{r['gas_release_band_gas_events']} sustained gas " +
+        f"episode(s), gas mean {metric('gas_release_band_gas_error_mean', True)} m/s^2; " +
+        f"gas speed/pitch median {metric('gas_release_band_gas_speed_median')}/" +
+        f"{metric('gas_release_band_gas_pitch_median', True)} " +
+        f"(request {GAS_RELEASE_BAND_REQUEST_MIN:+.2f}..{GAS_RELEASE_BAND_REQUEST_MAX:+.2f} m/s^2; " +
+        "no calibrated limit)")
   if r.get("direct_gas_to_brake") is not None:
     # Diagnostic only. Direct handoffs are observations, not a claimed comfort invariant.
     add("direct gas/brake handoffs (diagnostic)", True,
@@ -2220,19 +2259,19 @@ def verdicts(r):
         status=None)
   if r.get("brake_release_hold_sec") is not None:
     add("brake release hold (diagnostic)", True,
-        f"{r['brake_release_hold_sec']:.2f}s over {r['brake_release_hold_events']} event(s), "
-        f"longest {r['brake_release_hold_max']:.2f}s; mean force margin "
-        f"{r['brake_release_hold_force_margin_mean']:+.2f}, request "
-        f"{r['brake_release_hold_request_mean']:+.2f}, aEgo-request "
+        f"{r['brake_release_hold_sec']:.2f}s over {r['brake_release_hold_events']} event(s), " +
+        f"longest {r['brake_release_hold_max']:.2f}s; mean force margin " +
+        f"{r['brake_release_hold_force_margin_mean']:+.2f}, request " +
+        f"{r['brake_release_hold_request_mean']:+.2f}, aEgo-request " +
         f"{r['brake_release_hold_tracking_mean']:+.2f} m/s^2")
   if r.get("mild_negative_release_events") is not None:
     release_error = r.get("mild_negative_release_post_error_0p6_mean")
     release_error_text = f"{release_error:+.3f}" if release_error is not None else "n/a"
     add("mild-negative brake release (diagnostic)", True,
-        f"{r['mild_negative_release_events']} transmitted brake-to-coast edge(s) while carControl stays negative; "
-        f"{r['mild_negative_release_rebrake_1s']} rebrake, "
-        f"{r['mild_negative_release_gas_reentry_1s']} gas re-entry within 1s; "
-        f"observed +0.6s mean aEgo-request {release_error_text} m/s^2 "
+        f"{r['mild_negative_release_events']} transmitted brake-to-coast edge(s) while carControl stays negative; " +
+        f"{r['mild_negative_release_rebrake_1s']} rebrake, " +
+        f"{r['mild_negative_release_gas_reentry_1s']} gas re-entry within 1s; " +
+        f"observed +0.6s mean aEgo-request {release_error_text} m/s^2 " +
         "(not a counterfactual benefit)")
   if r.get("brake_toggle_max_10s") is not None:
     burst_bad = r["brake_toggle_max_10s"] > BRAKE_TOGGLE_BURST_FLAG
@@ -2241,7 +2280,7 @@ def verdicts(r):
     gap = (f", minimum gap {r['brake_toggle_min_gap']:.2f}s"
            if r.get("brake_toggle_min_gap") is not None else "")
     add("brake-domain transition bursts", not burst_bad,
-        f"{r['brake_toggle_edges']} transmitted BRAKE_REQUEST edges, peak {r['brake_toggle_max_10s']}/10s"
+        f"{r['brake_toggle_edges']} transmitted BRAKE_REQUEST edges, peak {r['brake_toggle_max_10s']}/10s" +
         f"{gap}{dn}",
         status="rapid BRAKE_REQUEST cycling; inspect braking feedback and motion" if burst_bad else None)
   if r.get("brake_episode_count") is not None:
@@ -2251,11 +2290,11 @@ def verdicts(r):
               if r.get("brake_episode_ramp80_median") is not None else "n/a")
     downhill = ""
     if r.get("downhill_brake_episode_count"):
-      downhill = (f"; downhill {r['downhill_brake_episode_count']} episode(s), median duration "
-                  f"{r['downhill_brake_episode_duration_median']:.2f}s, 80% depth "
+      downhill = (f"; downhill {r['downhill_brake_episode_count']} episode(s), median duration " +
+                  f"{r['downhill_brake_episode_duration_median']:.2f}s, 80% depth " +
                   f"{r['downhill_brake_episode_ramp80_median']:.2f}s")
     add("brake episode shape (diagnostic)", True,
-        f"{r['brake_episode_count']} episode(s), median duration {duration}, 80% depth {ramp80}"
+        f"{r['brake_episode_count']} episode(s), median duration {duration}, 80% depth {ramp80}" +
         f"{downhill}")
   if r.get("felt_jerk_rms") is not None:
     # Keep estimated-response variation visible without attributing its RMS ratio.
@@ -2264,7 +2303,7 @@ def verdicts(r):
     if r.get("felt_jerk_brake") is not None and r.get("felt_jerk_gas") is not None:
       split = f" [brake {r['felt_jerk_brake']:.2f} vs gas {r['felt_jerk_gas']:.2f}]"
     add("aEgo jerk (diagnostic)", not harsh,
-        f"aEgo jerk RMS {r['felt_jerk_rms']:.3f}, p99 {r['felt_jerk_p99']:.2f} vs commanded "
+        f"aEgo jerk RMS {r['felt_jerk_rms']:.3f}, p99 {r['felt_jerk_p99']:.2f} vs commanded " +
         f"{r['cmd_jerk_rms']:.3f} = {r['harshness_ratio']:.1f}x RMS ratio{split}; physical motion and timing unqualified",
         status="inspect causal commands and independently timed physical motion" if harsh else None)
   if r.get("stop_lurch_worst") is not None:
@@ -2272,24 +2311,24 @@ def verdicts(r):
     where = "" if in_stop is None else (" in longControlState=stopping" if in_stop
                                         else " in longControlState=pid")
     add("low-speed deceleration (diagnostic)", True,
-        f"at {r['stop_lurch_speed']:.2f} m/s: request {r['stop_lurch_request']:+.2f}, "
-        f"wire {r['stop_lurch_wire']:+.2f}, aEgo {-r['stop_lurch_worst']:+.2f}; "
-        f"simultaneous request-aEgo {r['stop_lurch_excess']:+.2f} m/s^2{where}, "
+        f"at {r['stop_lurch_speed']:.2f} m/s: request {r['stop_lurch_request']:+.2f}, " +
+        f"wire {r['stop_lurch_wire']:+.2f}, aEgo {-r['stop_lurch_worst']:+.2f}; " +
+        f"simultaneous request-aEgo {r['stop_lurch_excess']:+.2f} m/s^2{where}, " +
         f"peak jerk {r['stop_jerk_worst']:.2f} m/s^3; timing and actuator response unqualified")
   if r.get("sign_disagree_frac") is not None:
     non_grade = r.get("sign_disagree_non_grade_frac", 0.0)
     magnitude_bad = r["sign_disagree_worst"] < -SIGN_DISAGREE_MAG_FLAG
     sd_bad = non_grade > SIGN_DISAGREE_NON_GRADE_FLAG or magnitude_bad
     add("positive-request brake domain", not sd_bad,
-        f"{r['sign_disagree_frac']*100:.2f}% sustained: "
-        f"{r.get('sign_disagree_downhill_frac', 0.0)*100:.2f}% downhill, "
-        f"{non_grade*100:.2f}% non-grade; {r.get('sign_disagree_sec', 0.0):.1f}s over "
-        f"{r.get('sign_disagree_events', 0)} event(s), longest "
-        f"{r.get('sign_disagree_longest', 0.0):.2f}s; "
-        f"{r.get('sign_disagree_withheld_integral', 0.0):.2f} m/s request integral under BRAKE_REQUEST "
-        f"(peak request {r.get('sign_disagree_withheld_worst', 0.0):+.2f}, "
-        f"wire error {r['sign_disagree_worst']:+.2f} m/s^2) "
-        f"({r.get('sign_disagree_transition_frames', 0)} transition frames ignored); "
+        f"{r['sign_disagree_frac']*100:.2f}% sustained: " +
+        f"{r.get('sign_disagree_downhill_frac', 0.0)*100:.2f}% downhill, " +
+        f"{non_grade*100:.2f}% non-grade; {r.get('sign_disagree_sec', 0.0):.1f}s over " +
+        f"{r.get('sign_disagree_events', 0)} event(s), longest " +
+        f"{r.get('sign_disagree_longest', 0.0):.2f}s; " +
+        f"{r.get('sign_disagree_withheld_integral', 0.0):.2f} m/s request integral under BRAKE_REQUEST " +
+        f"(peak request {r.get('sign_disagree_withheld_worst', 0.0):+.2f}, " +
+        f"wire error {r['sign_disagree_worst']:+.2f} m/s^2) " +
+        f"({r.get('sign_disagree_transition_frames', 0)} transition frames ignored); " +
         "not a measured speed deficit",
         status=("inspect negative wire error against a positive request; verify physical response" if magnitude_bad
                 else "inspect sustained brake-domain selection away from descents; verify physical response")
@@ -2303,21 +2342,21 @@ def verdicts(r):
     hot = peak >= TEMP_OVERHEATED
     diag = None
     if hot:
-      diag = (f"RUNNING HOT: peaked {peak:.0f}C, into the overheated band ({TEMP_OVERHEATED}C) and "
-              f"{r['temp_headroom']:.0f}C from critical ({TEMP_CRITICAL}C), where openpilot refuses "
-              f"to go onroad. Check mount airflow and that the fan is working.")
+      diag = (f"RUNNING HOT: peaked {peak:.0f}C, into the overheated band ({TEMP_OVERHEATED}C) and " +
+              f"{r['temp_headroom']:.0f}C from critical ({TEMP_CRITICAL}C), where openpilot refuses " +
+              "to go onroad. Check mount airflow and that the fan is working.")
     elif soaked:
-      diag = (f"HOT SOAK: device came up at {start:.0f}C, already past the {TEMP_OFFROAD_DANGER:.0f}C "
-              f"offroad-danger line before doing any work - it baked while parked. Sunshade, shade "
-              f"parking, or pull the device on hot days. NOTE: with constant power the device stays "
-              f"ON while parked, adds its own heat, and openpilot has NO thermal shutdown "
-              f"(should_shutdown() is voltage/budget/time only) - it just runs the fan at 100%.")
-    detail = (f"start {start:.0f}C, median {r['temp_median']:.0f}C, peak {peak:.0f}C "
+      diag = (f"HOT SOAK: device came up at {start:.0f}C, already past the {TEMP_OFFROAD_DANGER:.0f}C " +
+              "offroad-danger line before doing any work - it baked while parked. Sunshade, shade " +
+              "parking, or pull the device on hot days. NOTE: with constant power the device stays " +
+              "ON while parked, adds its own heat, and openpilot has NO thermal shutdown " +
+              "(should_shutdown() is voltage/budget/time only) - it just runs the fan at 100%.")
+    detail = (f"start {start:.0f}C, median {r['temp_median']:.0f}C, peak {peak:.0f}C " +
               f"({r['temp_headroom']:.0f}C headroom to critical)")
     if r.get("temp_frac_over_danger", 0) > 0.01:
       # Not a fault onroad - the onroad limit is TEMP_CRITICAL. Tracked because it is the best
       # cross-drive indicator of how hard the device is working thermally (season, mount, fan).
-      detail += (f", {r['temp_frac_over_danger']*100:.0f}% over the {TEMP_OFFROAD_DANGER:.0f}C "
+      detail += (f", {r['temp_frac_over_danger']*100:.0f}% over the {TEMP_OFFROAD_DANGER:.0f}C " +
                  f"offroad line (fine onroad, limit is {TEMP_CRITICAL:.0f}C)")
     add("device thermal", diag is None, detail, status=diag)
   return v
@@ -2449,19 +2488,19 @@ def write_ledger_md(rows):
     val = row.get(k)
     return f"{val:.{p}f}" if isinstance(val, (int, float)) else "-"
   header = (
-    "# Log Validation Ledger\n\n"
-    "Auto-maintained by `.agents/validate_log.py`; authoritative data is the sibling `.jsonl`. "
-    "One row is retained per route. Group behavioral comparisons by resolved `opendbc`, not by "
-    "branch. Coverage and flags identify evidence to inspect; they do not authorize a tune change. "
-    "Exact parent/nested source, model blob, mode, and selected settings are retained in the JSONL "
-    "(`*_full`, `model_*`, and `settings` fields). "
-    "`follow gas`/`follow brk` are RMS(ACCEL_COMMAND - carControl.accel) by domain, and `burst/10s` "
-    "counts physical BRAKE_REQUEST edges. The ungraded `under-set speed (diagnostic)` exposure "
-    "fields and bounded route-relative cruise button/set-speed transitions are retained in the "
-    "JSONL.\n\n"
-    "| date | route | branch | opendbc | eng min | eng mi | crashes | track RMS | passthru RMS "
-    "| legacy gasf | legacy windf | follow gas | follow brk | burst/10s | ovr/10m | tko/10m | "
-    "lat CAN p95/max | lat sat | steer faults | FLAGS |\n"
+    "# Log Validation Ledger\n\n" +
+    "Auto-maintained by `.agents/validate_log.py`; authoritative data is the sibling `.jsonl`. " +
+    "One row is retained per route. Group behavioral comparisons by resolved `opendbc`, not by " +
+    "branch. Coverage and flags identify evidence to inspect; they do not authorize a tune change. " +
+    "Exact parent/nested source, model blob, mode, and selected settings are retained in the JSONL " +
+    "(`*_full`, `model_*`, and `settings` fields). " +
+    "`follow gas`/`follow brk` are RMS(ACCEL_COMMAND - carControl.accel) by domain, and `burst/10s` " +
+    "counts physical BRAKE_REQUEST edges. The ungraded `under-set speed (diagnostic)` exposure " +
+    "fields and bounded route-relative cruise button/set-speed transitions are retained in the " +
+    "JSONL.\n\n" +
+    "| date | route | branch | opendbc | eng min | eng mi | crashes | track RMS | passthru RMS " +
+    "| legacy gasf | legacy windf | follow gas | follow brk | burst/10s | ovr/10m | tko/10m | " +
+    "lat CAN p95/max | lat sat | steer faults | FLAGS |\n" +
     "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
   lines = []
   for x in rows:
@@ -2477,14 +2516,14 @@ def write_ledger_md(rows):
                if isinstance(x.get('lat_saturated_frac'), (int, float)) else '-')
     steer_faults = (str(x['steer_fault_events'])
                     if isinstance(x.get('steer_fault_events'), (int, float)) else '-')
-    lines.append(f"| {x['date']} | {x['route']} | {branch} | {odbc} | {num(x, 'engaged_min')} | "
-                 f"{num(x, 'engaged_mi')} | {x.get('crashes', '-')} | "
-                 f"{fmt(x.get('track_rms'))} | {fmt(x.get('passthrough_rms'))} | "
-                 f"{fmt(x.get('gasf_eff_mean'))} | {fmt(x.get('windf_mean'))} | "
-                 f"{fmt(x.get('follow_gas_rms'))} | {fmt(x.get('follow_brake_rms'))} | "
-                 f"{num(x, 'brake_toggle_max_10s', 0)} | "
-                 f"{num(x, 'override_rate')} | {num(x, 'takeover_rate')} | {lat_can} | {lat_sat} | "
-                 f"{steer_faults} | "
+    lines.append(f"| {x['date']} | {x['route']} | {branch} | {odbc} | {num(x, 'engaged_min')} | " +
+                 f"{num(x, 'engaged_mi')} | {x.get('crashes', '-')} | " +
+                 f"{fmt(x.get('track_rms'))} | {fmt(x.get('passthrough_rms'))} | " +
+                 f"{fmt(x.get('gasf_eff_mean'))} | {fmt(x.get('windf_mean'))} | " +
+                 f"{fmt(x.get('follow_gas_rms'))} | {fmt(x.get('follow_brake_rms'))} | " +
+                 f"{num(x, 'brake_toggle_max_10s', 0)} | " +
+                 f"{num(x, 'override_rate')} | {num(x, 'takeover_rate')} | {lat_can} | {lat_sat} | " +
+                 f"{steer_faults} | " +
                  f"{flags_text} |\n")
   LEDGER_MD.write_text(header + "".join(lines))
 
@@ -2536,7 +2575,7 @@ def main():
   r = analyze(msgs, platform, alpha_longitudinal)
   r["local_segment_coverage"] = segment_coverage
   if segment_coverage and not segment_coverage["whole_route"]:
-    r["notes"].append(f"PARTIAL route: segments {segment_coverage['first']}–{segment_coverage['last']}, "
+    r["notes"].append(f"PARTIAL route: segments {segment_coverage['first']}–{segment_coverage['last']}, " +
                       f"{segment_coverage['count']} available; metrics cover only recorded data.")
   if platform == ODYSSEY and alpha_longitudinal and not r.get("passive"):
     from compare_lateral_response import route_report, save_report
@@ -2553,15 +2592,15 @@ def main():
   print(f"\n=== validate_log: {args.route}  [{platform}] ===")
   if platform != ODYSSEY:
     print("  (not the Odyssey - watchlist telemetry semantics N/A; convergence + crashes only)")
-  print(f"  coverage: {r['engaged_min']:.1f} min engaged / {r['log_min']:.1f} min logged "
-        f"({r['engaged_frac']*100:.0f}%), {r['engaged_mi']:.1f} mi engaged, "
+  print(f"  coverage: {r['engaged_min']:.1f} min engaged / {r['log_min']:.1f} min logged " +
+        f"({r['engaged_frac']*100:.0f}%), {r['engaged_mi']:.1f} mi engaged, " +
         f"max {r['vego_max']*2.237:.0f} mph")
-  print(f"  code:     {r.get('git_branch') or '?'} @ {r.get('git_commit') or '?'}"
+  print(f"  code:     {r.get('git_branch') or '?'} @ {r.get('git_commit') or '?'}" +
         f"{' (DIRTY)' if r.get('git_dirty') else ''}")
-  print(f"  source:   parent {r.get('git_commit_full') or '?'} / opendbc "
+  print(f"  source:   parent {r.get('git_commit_full') or '?'} / opendbc " +
         f"{r.get('opendbc_commit_full') or '?'}")
   print(f"  model:    {r.get('model_kind') or '?'} @ {r.get('model_blob_full') or '?'}")
-  print(f"  state:    legacy_experimental={r.get('experimental_mode')!s} / "
+  print(f"  state:    legacy_experimental={r.get('experimental_mode')!s} / " +
         f"personality={r.get('longitudinal_personality') or '?'}")
   mode = _control_mode_description(r)
   if mode is not None:
@@ -2612,8 +2651,8 @@ def main():
       authority = r["steering_authority"]
       for exposure in authority["exposure"]:
         if exposure["width"] == 1 and exposure["driver_limit"] == 300:
-          print(f"    steering authority: {exposure.get('blocks', 0)} supported one-second windows "
-                f"on {exposure.get('turns', 0)} turns {exposure.get('by_authority', {})}; "
+          print(f"    steering authority: {exposure.get('blocks', 0)} supported one-second windows " +
+                f"on {exposure.get('turns', 0)} turns {exposure.get('by_authority', {})}; " +
                 f"{authority['wire']['extra_frames']} above-stock commands (diagnostic)")
 
   if not args.no_ledger:
@@ -2656,23 +2695,23 @@ def report_thermal_advisory():
 
   recent = cold[-5:]
   if not recent:
-    print(f"\n  DEVICE THERMAL: no cold-start drive yet (need one starting >{COLD_START_GAP_H:.0f}h "
-          f"after the previous drive ended). Until then a hot start can't be told from leftover "
-          f"heat, so no parked-soak advice can be given.")
+    print(f"\n  DEVICE THERMAL: no cold-start drive yet (need one starting >{COLD_START_GAP_H:.0f}h " +
+          "after the previous drive ended). Until then a hot start can't be told from leftover " +
+          "heat, so no parked-soak advice can be given.")
     return
   hot = [x for x in recent if x["temp_start"] >= SOAK_ADVISORY_C]
   worst = max(recent, key=lambda x: x["temp_start"])
-  print(f"\n  DEVICE THERMAL ({len(recent)} cold-start drive(s), hottest start "
+  print(f"\n  DEVICE THERMAL ({len(recent)} cold-start drive(s), hottest start " +
         f"{worst['temp_start']:.0f}C after {worst['_gap_h']:.1f}h parked):")
   if hot:
-    print(f"    *** PULL THE DEVICE WHEN PARKED *** {len(hot)} of the last {len(recent)} cold starts "
-          f"came up at/over {SOAK_ADVISORY_C:.0f}C, i.e. the parked car is soaking it to within "
+    print(f"    *** PULL THE DEVICE WHEN PARKED *** {len(hot)} of the last {len(recent)} cold starts " +
+          f"came up at/over {SOAK_ADVISORY_C:.0f}C, i.e. the parked car is soaking it to within " +
           f"reach of the {TEMP_OFFROAD_DANGER:.0f}C offroad-danger line before it does any work.")
-    print("    Take it out of the car when not in use (or sunshade / shade-park) until the hot "
-          "weather passes. Re-check once cold starts drop back under "
+    print("    Take it out of the car when not in use (or sunshade / shade-park) until the hot " +
+          "weather passes. Re-check once cold starts drop back under " +
           f"{SOAK_ADVISORY_C:.0f}C.")
   else:
-    print(f"    OK - hottest cold start is {worst['temp_start']:.0f}C, under the "
+    print(f"    OK - hottest cold start is {worst['temp_start']:.0f}C, under the " +
           f"{SOAK_ADVISORY_C:.0f}C advisory line. Leaving it in the car is fine for now.")
 
 

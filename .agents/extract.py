@@ -84,7 +84,7 @@ def _segments(route):
   segs = sorted((s for s in os.listdir(root) if route in s and os.path.isfile(os.path.join(root, s, "rlog.zst"))),
                 key=lambda s: int(s.rsplit("--", 1)[-1]))
   if not segs:
-    raise SystemExit(f"no local segments matching '{route}' under {root}\n"
+    raise SystemExit(f"no local segments matching '{route}' under {root}\n" +
                      f"pull it first: .venv/bin/python .agents/pull_logs.py --route {route}")
   full = {s.rsplit("--", 1)[0] for s in segs}
   if len(full) != 1:
@@ -344,7 +344,7 @@ def main(argv=None):
   for route in args.routes:
     d = load(route, refresh=args.refresh)
     eng = d["active"].sum() * 0.01
-    print(f"{d['route']}: {len(d['t'])} frames, {d['t'][-1] / 60:.1f} min logged, "
+    print(f"{d['route']}: {len(d['t'])} frames, {d['t'][-1] / 60:.1f} min logged, " +
           f"{eng / 60:.1f} min engaged, {len(d) - 2} signals cached")
 
 

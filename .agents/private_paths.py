@@ -11,7 +11,7 @@ def private_root() -> Path:
     cloud = Path.home() / "Library/CloudStorage"
     matches = [p for p in cloud.glob("ProtonDrive-*-folder/Documents/openpilot") if p.is_dir()]
     if len(matches) != 1:
-      raise FileNotFoundError(f"expected one active Proton Drive openpilot folder under {cloud}; "
+      raise FileNotFoundError(f"expected one active Proton Drive openpilot folder under {cloud}; " +
                               "set OPENPILOT_PRIVATE_ROOT if needed")
     root = matches[0]
   if not root.is_dir():
@@ -37,7 +37,7 @@ def evidence_root() -> Path:
 def evidence_path(name: str) -> Path:
   try:
     return evidence_root() / name
-  except FileNotFoundError:
+  except (FileNotFoundError, PermissionError):
     # Pure metric tests can import the tools without a private archive. CLI entry points
     # require evidence_root() before they read or write route data.
     return Path(__file__).with_name(name)

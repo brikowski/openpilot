@@ -5,7 +5,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from private_paths import evidence_root, private_root, rlog_root
+import private_paths
+from private_paths import evidence_path, evidence_root, private_root, rlog_root
 
 
 def test_discovers_active_cloudstorage_mount_without_symlinks(monkeypatch, tmp_path):
@@ -39,3 +40,13 @@ def test_explicit_private_root_handles_multiple_accounts(monkeypatch, tmp_path):
   assert private_root() == root
   assert rlog_root() == root / "rlogs"
   assert evidence_root() == root / "evidence"
+
+
+def test_evidence_path_falls_back_on_permission_error(monkeypatch):
+  def deny():
+    raise PermissionError("sandbox denied")
+
+  monkeypatch.setattr(private_paths, "evidence_root", deny)
+  assert evidence_path("log-validation-ledger.jsonl") == Path(private_paths.__file__).with_name("log-validation-ledger.jsonl")
+  with pytest.raises(PermissionError, match="sandbox denied"):
+    private_paths.evidence_root()

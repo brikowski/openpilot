@@ -1,8 +1,8 @@
 # Honda car-port and safety guidance
 
 This is the repository-owned guidance for edits under `opendbc_repo/opendbc/car/` and the Honda
-panda-safety layer. Keep route IDs, measurements, and experiment history in the ignored local
-Proton Drive's `evidence/tune-evidence.md`; this file describes the current invariants only.
+panda-safety layer. Keep route IDs, measurements, and experiment history in Proton Drive's
+`evidence/tune-evidence.md`; this file describes the current invariants only.
 
 ## Keep the upstream boundaries
 
@@ -25,164 +25,130 @@ active safety rails.
 - Keep gas and brake response calibration separate; gas feedback belongs in `GAS_COMMAND`.
   Do not stack a generic OpenPilot PID across both domains or use CAN shaping to hide an
   upstream planner/controller mismatch. Native gas acceleration-loop behavior is unverified.
-- On the current `ody-op-test` Odyssey port, the controller chooses mutually exclusive gas/brake
-  domains from the raw request, with response-qualified gas entry from settled coast, brake entry
-  from observed coast with a prior forecast, and response-qualified road-speed brake release. Its
-  active behavior is low-speed non-positive → brake below 5 m/s, fallback road-speed brake entry at -0.30
-  m/s², and ordinary active-gas continuity above Honda's raw -0.20 m/s² split using the stock
-  `BOSCH_GAS_LOOKUP_V = [0, 1600]` map (instance-scoped on Odyssey). It does not add a
-  gasfactor, windfactor, low-speed PID, negative gas bridge, low-speed gas trim, uphill gas cap, or
-  onset shaper. The current passive-response logic uses the existing same-gear forecast at 5–35 m/s. Qualified control
-  shares the ordinary gas/coast speed boundary; dedicated stopping authority remains below 5 m/s. Both forecast
-  and measured acceleration must fall below a negative request by the response margin before
-  settled coast or a held, physically inactive brake domain can enter gas. Fresh valid CAN,
-  received gear and braking state qualify this additional authority. A new brake selection must
-  settle over the existing response-delay interval before inactive feedback can qualify that override.
-  It permits existing bounded feedback at the gas-map floor while preserving raw gas-domain
-  `ACCEL_COMMAND`. Gas remains available at the floor while passive deceleration requires assistance.
-  Once issued and reported gas stay at zero through the existing response window, a prior coast
-  forecast closer to the request than both current and filtered gas response restores ordinary
-  coast/brake selection. This uses the same delayed history and calibration in Standard and ECON.
-  Below the raw gas split, an already-active gas domain retains calibrated feedforward or a positive
-  response correction while fresh, pedal-free state remains within the existing response margin. Positive
-  mapped gas may also continue while mature same-drivetrain feedback already supports a bounded gas reduction;
-  explicit exhausted-gas coast release retains priority. This requires fresh received drivetrain state, active PID
-  control, idle brake feedback and 5–35 m/s; it neither starts new gas authority nor requires a coast
-  estimate to retain already-qualified feedback. Gear and activity changes restart delayed
-  history in the response observer while preserving needed issued gas through its existing warmup,
-  current-error, headroom and slew rules. Sustained excess, a request beyond a known coast forecast,
-  exhausted correction or unreliable state restores
-  existing fallbacks.
-  Road benefit remains unmeasured.
-  During active gas control, a qualified coast forecast below the negative request retains gas
-  through transient measured excess acceleration. Sustained excess in the existing same-drivetrain
-  delayed-response observer restores fallback selection; a request beyond coast releases this authority. A prior coast forecast
-  and measured acceleration above the request, including a nonnegative request, select mutually exclusive braking when fresh
-  valid CAN confirms inactive gas and braking. Brake selection need not wait for the coast learner
-  to settle; learning and gas entry retain their response interval.
-  Excess road-speed braking may release when fresh active brake feedback and the qualified coast
-  estimate show that coast supplies the current negative request. Qualified coast overrides the fixed
-  fallback entry while measured response remains within the existing response margin. A settled
-  same-gear brake handoff tolerates forecast drift and measured deceleration shortfall within that
-  margin against the current request. Larger shortfalls or forecast deficits and unreliable state
-  restore ordinary selection.
-  Starting a brake release normally requires coast to supply the request.
-  Settled brake history, a held/easing request, and both current and filtered excess
-  deceleration allow the same bounded forecast margin for initial release.
-  Low-speed authority, braking beyond passive response and unreliable-state fallbacks remain.
-  Odyssey grade compensation adjusts `gas_accel` linearly (`accel + 0.8 * g * sin(pitch)`, floored at
-  `BOSCH_GAS_LOOKUP_BP[0]`) for both uphill and downhill requests before applying the stock
-  `[0, 1600]` gas lookup, while leaving `ACCEL_COMMAND` raw. Coast/brake domain rules still govern
-  entry; from coast, mild negative requests remain neutral without a negative gas bridge. At road
-  speed, brake-domain `ACCEL_COMMAND` preserves the bounded raw acceleration request.
-  The raw-request trial isolates Honda's response from the prior brake-grade correction;
-  internal grade compensation and physical benefit remain unestablished. The creep-speed brake trial adds
-  at most 0.25 m/s² of request-sensitive deceleration below 2 m/s, tapering to zero at zero request
-  and at -0.80 m/s². It requires active control with neither pedal pressed and remains continuous
-  across control-state transitions. This feedforward calibration does not accumulate acceleration error or
-  retain a released request. Physical benefit remains unmeasured. At road speed, level-road,
-  stopping and missing-pose behavior retain the raw-request rules. Early brake release requires
-  fresh received braking state, a negative request, current overdeceleration, and a
-  same-gear coast forecast that can supply the request. Release and gas handoff share active
-  feedback: `COMPUTER_BRAKING` or finite `USER_BRAKE` above one DBC step. Without a qualified forecast, an active
-  brake follows the easing negative command. At 5–35 m/s in PID control with qualified CAN and
-  pose, an active brake remains available through zero and positive net-acceleration requests
-  below the learned coast acceleration. It releases when the request reaches that forecast.
-  A settled hold also yields to a positive-request acceleration shortfall when both current and
-  filtered errors exceed the existing response margin. Brake-response filtering shares the gas-response
-  error time constant and clears on ineligibility, gear changes, and accepted factory mode changes.
-  The held forecast
-  is not updated from that controlled response.
-  Gas and brake remain mutually exclusive; nonnegative brake targets retain raw `ACCEL_COMMAND`.
-  Missing or unreliable state retains the raw-sign fallback for nonnegative requests. This does
-  not extend low-speed stopping authority.
-  New gas entry at 5–35 m/s in PID control waits in coast while fresh received computer-braking
-  or positive `USER_BRAKE` feedback remains active. It releases `BRAKE_REQUEST` immediately,
-  preserves numeric `ACCEL_COMMAND`, and uses no fixed delay. A qualified handoff keeps its
-  settled brake history through qualified coast and while feedback blocks gas, so early release does
-  not discard an established handoff. A new brake selection restarts brake settling; a gear change
-  restarts settling for coast observations while retaining any prior estimate for the received gear.
-  Existing gas continuity and unreliable-state fallbacks remain available.
-  Replay does not prove road benefit.
-- Odyssey grade calibration runs directly into the stock Honda Bosch `[0, 1600]` lookup before
-  response feedback.
-  After 0.5 s of continuous active gas, the response observer compares the earlier
-  `carControl` request with measured `aEgo` within the same received target gear and applies a bounded,
-  slewed correction to `GAS_COMMAND` only. Received target-gear or transmission-activity changes
-  clear delayed history. During warmup, issued correction remains within mapped headroom. Reverse
-  error withdraws an issued correction proportionally, so a tiny excess does not discard needed gas;
-  current excess can reduce gas before the delayed observer is ready. New positive feedback waits for that observer. The activity
-  byte is compared as reported state, without assuming a gear ratio or a shift-complete encoding. Missing,
-  stale or invalid gear or brake state disables feedback while preserving the feedforward map.
-  Gas feedback requires released received brakes; launch gas remains available during Honda brake holds. Falling grade
-  restarts feedback with a positive learned offset while retaining feedback already reducing gas. With zero offset,
-  grade changes alone do not restart the observer. A request change does not by itself veto feedback:
-  the filtered delayed error is limited to the sign and
-  magnitude of the latest acceleration error. Qualified feedback retains a bounded integral offset
-  at zero error. If its target still adds gas during agreed excess beyond the response margin,
-  mature feedback withdraws that addition without discarding the learned offset or changing output slew.
-  Valid active coast with idle received brakes and an unchanged drivetrain pauses
-  sampling and retains only a learned gas reduction. Positive-request gas reentry applies that offset using the existing
-  warmup, reverse-error, headroom and slew rules. Braking, driver input, unreliable state and drivetrain
-  changes clear the paused offset; accepted factory mode changes also discard it. Positive offsets
-  are not retained through coast. Other ineligible feedback clears its state.
-  Output uses the calibrated command's available headroom in both directions.
-  Fresh delayed feedback uses that headroom for
-  its integral offset; warmup reconstructs that offset from the issued correction after accounting
-  for the current proportional reduction.
-  Accumulation respects these constraints, and output retains its slew limit. Mapped headroom also bounds
-  feedback during high-demand launches.
-  Domain rules, raw gas-domain `ACCEL_COMMAND`, and brake translation use the standard upstream Honda Bosch
-  safety limits (`[0, 2000]` gas, `[-3.5, 2.0]` m/s² accel, `ODYSSEY_LONG` retired); feedback can affect
-  the exhausted-gas coast fallback. Replay establishes command shape, not that the resulting vehicle
-  acceleration is improved.
-- The downhill gas-to-coast trial learns passive acceleration only from previously issued,
-  settled, pedal-free coast or a settled negative-request brake selection with inactive actuators in the same target
-  gear with valid CAN and fresh received gear, gas and braking state, using the existing recent five-sample median
-  throughout eligible coast. Learning and prediction use live calibrated pitch as their shared gravity
-  reference; gas feedforward and response feedback retain their separate filtered pitch.
-  All coast observations require `USER_BRAKE` within one DBC
-  quantization step of zero, including after the brake command releases; the shared VSA reception
-  timestamp qualifies that signal.
-  Nonnegative brake holding uses the prior coast estimate without learning its controlled response as coast.
-  At 8–35 m/s, qualified pedal-free manual coast can initialize the same learner before engagement.
-  Manual observations also require idle received gas/braking and pressure within one DBC step of zero;
-  physical-state qualification owns resets. Observation pauses, including an unavailable forward
-  gear during native idle stop, clear partial samples and retain completed per-gear estimates.
-  Nonfinite numeric inputs, unreliable reception and accepted factory mode changes clear the model.
-  Active control keeps its existing PID gates.
-  The first five settled observations use consecutive ACC cycles;
-  established estimates retain their 100 ms update cadence. Each new coast starts a fresh sample
-  buffer; a learned same-gear forecast remains available while the fresh observations settle.
-  It selects or retains coast when
-  measured and learned passive acceleration exceed the request, including positive requests, with agreeing downhill pitch
-  signs and fresh valid received state. Gas resumes when measured or predicted coast no longer
-  exceeds the request. The downhill fallback without learned response retains its falling-demand
-  and zero-gas gates. At any grade, an already-active gas domain can release
-  after the existing same-drivetrain delayed observer and current response both show excess
-  acceleration beyond the response margin, with an issued gas command that encodes as zero and fresh idle gas/brake
-  feedback. That release remains in coast while excess persists, without treating active gas as a
-  passive observation. An already-selected coast release tolerates small measured response changes
-  while its prior forecast still supplies the request. A measured shortfall beyond the existing
-  response margin or a request beyond that forecast restores gas availability. Fresh valid CAN,
-  pose and received drivetrain/braking state qualify it; mode changes clear its history. Stronger
-  requests and low-speed fallbacks retain their authority.
-  No new learner or gas-map gain is added. This selection does not activate friction braking, alter
-  `ACCEL_COMMAND`, or change non-Odyssey Honda behavior.
-  Replay does not establish road benefit.
-- The fixed Odyssey trial uses 3840 steering counts, seed factor 1.05,
-  friction 0.12 and `maxLateralAccel` 0.9 in the active 3840 normalization in
-  stock ACC and Alpha Long. Both use the ordinary Honda
-  limiter with 7680 CAN counts/s and delay 0.15. `carOutput` reports actual emitted counts normalized by
-  the active range; inactive output is zero. General higher-count road benefit remains unproven.
-  The torque learner retains its stock physical sample range and fit metric, with points and
-  fitted parameters published in the active normalization. Its Odyssey cache version rejects prior
-  fits. Torque-cache identity also includes the seed configuration
-  and Honda's steering route. Discard incompatible or unassociated caches so they cannot return
-  after the previous-route metadata advances. Output fidelity does not prove EPS acceptance or
-  closed-loop tracking benefit.
+- Native gas acceleration-loop behavior is unverified, and road benefit for the Odyssey calibration
+  trials below remains unmeasured. Offline replay proves command shape on frozen inputs, not
+  closed-loop ECU acceptance or road benefit.
 - Read `values.py`, `hondacan.py`, the DBC, and `safety/modes/honda.h` together before changing a
   rail or signal. Numeric command fidelity is incomplete if the active domain bits disagree.
+- Standard upstream Honda Bosch safety limits apply (`[0, 2000]` gas, `[-3.5, 2.0]` m/s² accel,
+  `ODYSSEY_LONG` retired).
+
+### Longitudinal domain selection
+
+- The controller chooses mutually exclusive gas and brake domains from the raw request:
+  - **Low speed (< 5 m/s):** non-positive requests select brake; dedicated stopping authority
+    remains below 5 m/s.
+  - **Road speed (5–35 m/s):** fallback brake entry is `-0.30` m/s². Above Honda's raw `-0.20` m/s²
+    split, ordinary active-gas continuity continues using the stock `BOSCH_GAS_LOOKUP_V = [0, 1600]`
+    map (instance-scoped on Odyssey) without adding a gasfactor, windfactor, low-speed PID,
+    negative gas bridge, low-speed gas trim, uphill gas cap, or onset shaper.
+- **Response-qualified gas entry and continuity:**
+  - From settled coast or a held, physically inactive brake domain (new brake selection settles over
+    the existing response-delay interval before inactive feedback qualifies), both the same-gear
+    coast forecast and measured `aEgo` must fall below a negative request by the response margin
+    before entering gas, qualified by fresh valid CAN, received gear, and braking state.
+  - Below the raw gas split, an already-active gas domain retains calibrated feedforward or a
+    positive response correction while fresh, pedal-free state stays within the response margin.
+    Positive mapped gas may also continue while mature same-drivetrain feedback supports a bounded
+    gas reduction (explicit exhausted-gas coast release retains priority), requiring fresh received
+    drivetrain state, active PID control, idle brake feedback, and 5–35 m/s.
+  - Gas remains available at the map floor while passive deceleration requires assistance. Once
+    issued and reported gas stay at zero through the response window, a prior coast forecast closer
+    to the request than both current and filtered gas response restores ordinary coast/brake
+    selection (shared delayed history and calibration in Standard and ECON).
+  - During active gas control, a qualified coast forecast below the negative request retains gas
+    through transient measured excess acceleration; sustained excess in the delayed-response
+    observer or a request beyond coast restores fallback selection.
+- **Response-qualified brake entry, hold, and release:**
+  - Observed coast with a prior coast forecast and measured acceleration above the request
+    (including nonnegative requests) selects mutually exclusive braking when fresh valid CAN
+    confirms inactive gas and braking, without waiting for the coast learner to settle.
+  - Excess road-speed braking may release early when fresh active brake feedback (`COMPUTER_BRAKING`
+    or finite `USER_BRAKE` above one DBC step) and a same-gear coast forecast show coast supplies
+    the negative request (and current overdeceleration exists). Starting a brake release from
+    settled brake history with a held/easing request and both current and filtered excess
+    deceleration allows half of the response margin on the coast forecast; settled same-gear
+    handoffs retain the full margin as hysteresis against forecast drift and measured shortfall.
+  - At 5–35 m/s in PID control with qualified CAN and pose, an active brake remains available
+    through zero and positive net-acceleration requests below the learned coast acceleration and
+    releases when the request reaches that forecast (preserving raw `ACCEL_COMMAND`). A settled hold
+    also yields to a positive-request acceleration shortfall when both current and filtered errors
+    exceed the response margin; brake-response filtering shares the gas-response error time constant
+    and clears on ineligibility, gear changes, and accepted factory mode changes without updating the
+    held forecast from controlled response.
+  - New gas entry at 5–35 m/s in PID control waits in coast while fresh computer-braking or positive
+    `USER_BRAKE` feedback remains active, releasing `BRAKE_REQUEST` immediately with raw
+    `ACCEL_COMMAND` and no fixed delay, while preserving settled brake history so early release does
+    not discard an established handoff.
+- **Creep-speed brake calibration:** below 2 m/s in active control with neither pedal pressed,
+  adds at most `0.25` m/s² of request-sensitive deceleration, tapering to zero at `0` and `-0.80` m/s²,
+  continuous across control-state transitions without accumulating error or retaining released requests.
+
+### Gas feedforward and response feedback
+
+- Odyssey grade compensation adjusts `gas_accel` linearly (`accel + 0.8 * g * sin(pitch)`, floored
+  at `BOSCH_GAS_LOOKUP_BP[0]`) for both uphill and downhill requests before applying the stock
+  `[0, 1600]` gas lookup, while leaving `ACCEL_COMMAND` raw. (At road speed, brake-domain
+  `ACCEL_COMMAND` also preserves the bounded raw request.)
+- After 0.5 s of continuous active gas, the response observer compares the earlier `carControl`
+  request with measured `aEgo` within the same received target gear and transmission-activity byte
+  and applies a bounded, slewed correction to `GAS_COMMAND` only:
+  - Drivetrain changes (received target gear or activity byte) clear delayed history; missing, stale,
+    or invalid gear/brake state disables feedback while preserving the feedforward map.
+  - During warmup, issued correction stays within mapped headroom; reverse error withdraws an
+    issued correction proportionally, and current excess can reduce gas before the delayed observer
+    is ready (new positive feedback waits for the observer).
+  - Gas feedback requires released received brakes (launch gas remains available during Honda brake
+    holds). Falling grade restarts feedback with a positive learned offset while retaining feedback
+    already reducing gas; with zero offset, grade changes alone do not restart the observer.
+  - Filtered delayed error is limited to the sign and magnitude of the latest acceleration error.
+    Qualified feedback retains a bounded integral offset at zero error and withdraws added gas
+    during agreed excess beyond the response margin without discarding the learned offset or
+    changing output slew.
+  - Valid active coast with idle received brakes and an unchanged drivetrain pauses sampling and
+    retains only a learned gas reduction for positive-request reentry (using existing warmup,
+    reverse-error, headroom, and slew rules); positive offsets are not retained through coast.
+  - On accepted factory ECON mode switches, `reset_for_mode_change` clears gas-response history
+    while slewing smoothly from the previously issued non-paused wire correction via
+    `slewing_from_previous_mode`, preventing cross-mode bias without step discontinuities.
+  - Output uses calibrated headroom in both directions (including during high-demand launches);
+    warmup reconstructs the integral offset after accounting for current proportional reduction.
+
+### Passive coast learning and downhill release
+
+- Learns passive acceleration only from previously issued, settled, pedal-free coast or a settled
+  negative-request brake selection with inactive actuators in the same target gear with valid CAN
+  and fresh received gear, gas, and braking state, using the recent five-sample median (first five
+  settled observations use consecutive ACC cycles; established estimates update every 100 ms; new
+  coast starts a fresh sample buffer while keeping a learned same-gear forecast available).
+- Learning and prediction share live calibrated pitch as their gravity reference (gas feedforward
+  and response feedback keep their separate filtered pitch). All coast observations require
+  `USER_BRAKE` within one DBC quantization step of zero (qualified by the shared VSA reception
+  timestamp), including after brake release.
+- At 8–35 m/s, qualified pedal-free manual coast with idle gas/braking and zero-step brake
+  pressure can initialize the same learner before engagement.
+- Observation pauses (including an unavailable forward gear during native idle stop) clear partial
+  samples and retain completed per-gear estimates. Nonfinite inputs, unreliable reception, and
+  accepted factory mode changes clear the model.
+- Selects or retains coast when measured and learned passive acceleration exceed the request
+  (including positive requests) with agreeing downhill pitch signs and fresh valid state; gas
+  resumes when measured or predicted coast no longer supplies the request.
+- At any grade, an already-active gas domain can release to coast after the delayed observer and
+  current response both show excess beyond the response margin with zero encoded gas command and
+  fresh idle gas/brake feedback, remaining in coast while excess persists (tolerating small dips
+  while the prior forecast supplies the request) until a larger shortfall or stronger request
+  restores gas.
+
+### Fixed steering trial
+
+- Uses `3840` steering counts, seed `latAccelFactor 1.05`, `friction 0.12`, `maxLateralAccel 0.9`,
+  `steerActuatorDelay 0.15`, and the ordinary `7680` CAN counts/s limiter in both stock ACC and
+  Alpha Long (`carOutput` reports emitted counts normalized by the active range; inactive output is
+  zero).
+- The torque learner retains its stock physical sample range and fit metric, publishing points and
+  fitted parameters in the active `3840` normalization. Its Odyssey cache version rejects prior
+  fits; cache identity includes the seed configuration and Honda's steering route so incompatible
+  or unassociated caches are discarded.
 
 ## Steering-authority assessment
 

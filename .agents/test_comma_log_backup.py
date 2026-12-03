@@ -288,7 +288,7 @@ def test_opt_out_during_transfer_cancels_child_process(tmp_path):
   root = tmp_path
   (root / 'bin').mkdir()
   client = root / 'bin/proton-drive'
-  client.write_text(f'#!{sys.executable}\nimport time, os\nfrom pathlib import Path\n'
+  client.write_text(f'#!{sys.executable}\nimport time, os\nfrom pathlib import Path\n' +
                     f'Path({str(root / "child.pid")!r}).write_text(str(os.getpid()))\ntime.sleep(30)\n')
   client.chmod(0o700)
   started = time.monotonic()

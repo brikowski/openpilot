@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -1000,6 +1001,56 @@ def test_raw_road_brake_revision_keeps_fallback_and_creep_translation(revision):
   np.testing.assert_array_equal(switch, request)
   np.testing.assert_array_equal(threshold, [-.30] * 7 + [0.] * 5)
   assert not _brake_passthrough_expected(revision)
+
+
+def test_live_opendbc_head_is_auto_classified_from_source():
+  head = subprocess.check_output(
+    ["git", "-C", str(validate_log.OPENDBC_REPO), "rev-parse", "HEAD"],
+    text=True,
+  ).strip()
+  validate_log._is_current_mild_creep_commit.cache_clear()
+  request = np.array([-0.5, -0.15, 0.2, -0.15])
+  speed = np.array([20.0, 20.0, 20.0, 0.5])
+  active = np.ones(len(request), dtype=bool)
+  expected, eligible, modeled = _expected_brake_command(
+    head, request, speed, np.zeros(len(request)), active, active, 0.01,
+  )
+  assert modeled
+  np.testing.assert_allclose(expected, [-0.5, -0.15, 0.2, -0.4])
+  np.testing.assert_array_equal(eligible, [False, False, False, True])
+  _, threshold, valid, note = _domain_model(head, request, speed, np.zeros(len(request)), np.ones(len(request)), 0.01)
+  assert valid and "response-qualified" in note and "coast braking" in note
+  np.testing.assert_array_equal(threshold, [-0.30, -0.30, -0.30, 0.0])
+  assert not _brake_passthrough_expected(head)
+
+
+@pytest.mark.parametrize("mutation", [
+  ("ODYSSEY_ROAD_BRAKE_ENTRY = -0.30", "ODYSSEY_ROAD_BRAKE_ENTRY = -0.50"),
+  ("np.interp(accel, [-0.8, -0.3, -0.1, 0.0], [0.0, -0.25, -0.25, 0.0])", "np.interp(accel, [-0.8, -0.3, 0.0], [0.0, -0.25, 0.0])"),
+  ("ODYSSEY_ROAD_BRAKE_ENTRY = -0.30", "ODYSSEY_ROAD_BRAKE_ENTRY = -0.30\nODYSSEY_BRAKE_GRADE_GAIN = 0.3"),
+])
+def test_auto_classification_rejects_mutated_source_invariants(monkeypatch, mutation):
+  head_src = (validate_log.OPENDBC_REPO / "opendbc/car/honda/carcontroller.py").read_text()
+  old, new = mutation
+  assert old in head_src
+  mutated_src = head_src.replace(old, new, 1)
+  candidate = "deadbeef1234"
+
+  def fake_run(cmd, **kwargs):
+    if cmd[3] == "merge-base":
+      return subprocess.CompletedProcess(cmd, 0, "", "")
+    if cmd[3] == "show":
+      return subprocess.CompletedProcess(cmd, 0, mutated_src, "")
+    raise AssertionError(cmd)
+
+  monkeypatch.setattr(validate_log.subprocess, "run", fake_run)
+  validate_log._is_current_mild_creep_commit.cache_clear()
+  try:
+    assert not validate_log._is_current_mild_creep_commit(candidate)
+    _, _, valid, note = _domain_model(candidate, np.array([-0.1]), np.array([20.0]), np.array([0.0]), np.array([1.0]), 0.01)
+    assert not valid and "unmapped" in note
+  finally:
+    validate_log._is_current_mild_creep_commit.cache_clear()
 
 
 def test_current_odyssey_brake_model_resets_after_invalid_pitch():

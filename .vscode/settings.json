@@ -22,6 +22,5 @@
   ],
   "python.autoComplete.extraPaths": [
     ".agents"
-  ],
-  "chatgpt.openOnStartup": true
+  ]
 }

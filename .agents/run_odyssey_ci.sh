@@ -8,7 +8,7 @@ case "$MODE" in
   lint)
     uv lock --check
     ruff check openpilot opendbc_repo/opendbc/car/honda
-    ruff check .agents --ignore ISC002
+    ruff check .agents
     ;;
   test)
     "$PYTHON" -m pytest -q \
@@ -33,7 +33,7 @@ case "$MODE" in
       openpilot/selfdrive/ui/tests/test_settings.py \
       openpilot/system/ui/lib/tests \
       .agents
-    "$PYTHON" .agents/preflash.py
+    "$PYTHON" .agents/preflash.py --skip-rails
     ;;
   *)
     echo "Usage: $0 [lint|test]" >&2

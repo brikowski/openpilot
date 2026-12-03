@@ -8,8 +8,8 @@ for local analysis, and each newly available route still needs `validate_log.py`
 
 Installation of the fork does not install or start this service. The service, client, explicit
 enable flag, destination, encrypted account session, encryption key and receipts live under
-`/data/proton-log-backup`, outside the checkout. The public publisher excludes `.agents` and
-`lefthook.yml`; no uploader, credentials or automatic enablement is added to the public tree.
+`/data/proton-log-backup`, outside the checkout. The `.agents/` directory holds development and
+analysis tooling only; installing the fork adds no uploader, credentials, or automatic enablement.
 
 ## Privacy and operation
 

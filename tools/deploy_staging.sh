@@ -1,24 +1,32 @@
 #!/usr/bin/env bash
 # Recover the comma device to the official Sunnypilot staging branch.
 #
-# This is intentionally separate from the ody-op deploy path. Switching with op.sh is destructive
+# This is intentionally separate from the ody-op-test deploy path. Switching with op.sh is destructive
 # on the device (it discards local changes and resets submodules), and staging is prebuilt-safe, so
 # this helper does not build a local candidate. Use it as a known-good fallback between experiments.
 
 set -euo pipefail
 
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEVICE="${ODYSSEY_DEVICE:-}"
 SSH_KEY="${ODYSSEY_SSH_KEY:-}"
 STAGING_REMOTE="https://github.com/sunnypilot/sunnypilot.git"
+OFFROAD_CHECK="ody_check_python=.venv/bin/python
+if ! \"\$ody_check_python\" -c 'from openpilot.cereal import messaging; from openpilot.common.params import Params' >/dev/null 2>&1; then
+  ody_check_python=/usr/local/venv/bin/python3
+fi
+\"\$ody_check_python\" - --ignition-off <<'ODY_OFFROAD_CHECK'
+$(cat "$ROOT_DIR/tools/check_offroad.py")
+ODY_OFFROAD_CHECK"
 
 usage() {
   cat <<'EOF'
 Usage: tools/deploy_staging.sh <deploy|verify>
 
 Commands:
-  deploy  Discard device-local changes, switch /data/openpilot to origin/staging,
-          set UpdaterTargetBranch=staging and AlphaLongitudinalEnabled=0, reboot,
-          and verify after reconnecting.
+  deploy  Confirm the vehicle is offroad with ignition off, discard device-local changes,
+          switch /data/openpilot to origin/staging, set UpdaterTargetBranch=staging and
+          AlphaLongitudinalEnabled=0, reboot, and verify after reconnecting.
   verify  Check the device branch, remotes, nested checkout, updater parameters,
           and failed services without changing anything.
 
@@ -88,6 +96,7 @@ deploy_device() {
   local command="
 set -euo pipefail
 cd /data/openpilot
+$OFFROAD_CHECK
 params_python=\$(command -v python3 || true)
 test -n \"\$params_python\"
 \"\$params_python\" -c 'from openpilot.common.params import Params; Params()'
@@ -95,6 +104,9 @@ if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin '$S
 if git remote get-url sunnypilot >/dev/null 2>&1; then git remote set-url sunnypilot '$STAGING_REMOTE'; else git remote add sunnypilot '$STAGING_REMOTE'; fi
 tools/op.sh switch origin staging
 \"\$params_python\" -c 'from openpilot.common.params import Params; p = Params(); p.put(\"UpdaterTargetBranch\", \"staging\", block=True); p.put_bool(\"AlphaLongitudinalEnabled\", False, block=True)'
+\"\$params_python\" - --ignition-off <<'ODY_OFFROAD_CHECK'
+$(cat "$ROOT_DIR/tools/check_offroad.py")
+ODY_OFFROAD_CHECK
 printf '%s\\n' '$marker'
 (sudo reboot &) && exit 0
 "

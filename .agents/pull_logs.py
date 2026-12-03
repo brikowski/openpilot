@@ -42,7 +42,7 @@ DEVICE = os.environ.get("COMMA_SSH") or (f"comma@{os.environ['ODYSSEY_DEVICE']}"
 REMOTE_ROOT = "/data/media/0/realdata"
 try:
   LOCAL_ROOT = rlog_root()
-except FileNotFoundError:
+except (FileNotFoundError, PermissionError):
   LOCAL_ROOT = Path.home() / ".comma/media/0/realdata"  # pure tests can import without Proton Drive
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
             "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
@@ -264,7 +264,7 @@ def _remote_segment_indices(rid):
 
 def _remote_rlog_hashes(rid, retained):
   pattern = shlex.quote(f"{REMOTE_ROOT}/{rid}--*/rlog.zst")
-  result = _ssh(f"nice -n 19 ionice -c 3 find {REMOTE_ROOT} -mindepth 2 -maxdepth 2 "
+  result = _ssh(f"nice -n 19 ionice -c 3 find {REMOTE_ROOT} -mindepth 2 -maxdepth 2 " +
                 f"-type f -path {pattern} {CLOSED_RLOG_FILTER} -exec sha256sum {{}} +")
   if result.returncode:
     raise RuntimeError(result.stderr.strip() or "cannot read retained rlog checksums")
@@ -344,7 +344,7 @@ def _select_routes(routes, done, *, since_hours=None, all_new=False):
 def _selection_summary(route_count, recent, scope, targets, skipped, *, redo=False, source="device"):
   """Describe selected versus already-validated routes without implying no routes were recorded."""
   selected_label = "selected" if redo else "not yet validated"
-  return (f"{source} has {route_count} route(s); {recent} {scope}: "
+  return (f"{source} has {route_count} route(s); {recent} {scope}: " +
           f"{len(targets)} {selected_label}, {len(skipped)} already validated")
 
 
@@ -357,7 +357,7 @@ def _pull_command():
 
 def _reserve_download(rid, retained):
   pattern = shlex.quote(f"{REMOTE_ROOT}/{rid}--*/rlog.zst")
-  result = _ssh(f"find {REMOTE_ROOT} -mindepth 2 -maxdepth 2 -type f -path {pattern} "
+  result = _ssh(f"find {REMOTE_ROOT} -mindepth 2 -maxdepth 2 -type f -path {pattern} " +
                 f"{CLOSED_RLOG_FILTER} -printf '%s %h\\n'")
   if result.returncode:
     raise RuntimeError("cannot reserve space without closed-source file sizes")
@@ -538,7 +538,7 @@ def _intake(args, route_id):
     failed.add(route_id)
 
   if not args.device_fallback:
-    print("\nNo device connection made. If expected logs are absent, check Proton synchronization; "
+    print("\nNo device connection made. If expected logs are absent, check Proton synchronization; " +
           "use --device-fallback to investigate uploads and retrieve device logs.")
 
   enforce(LOCAL_ROOT, evidence_root())

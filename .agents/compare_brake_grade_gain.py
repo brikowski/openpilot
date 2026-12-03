@@ -96,9 +96,9 @@ def summarize(label, points, weights=None):
   error, grade_basis = points[:, 0], points[:, 1]
   least_squares, minimum_mae = fitted_grade_gains(error, grade_basis, weights=weights)
   projected = error + 0.3 * grade_basis
-  print(f"{label}: n={len(points)}, gain least-squares/minimum-MAE={least_squares:.3f}/{minimum_mae:.3f}, "
-        f"MAE raw/gain-0.3={np.average(np.abs(error), weights=weights):.3f}/"
-        f"{np.average(np.abs(projected), weights=weights):.3f}, "
+  print(f"{label}: n={len(points)}, gain least-squares/minimum-MAE={least_squares:.3f}/{minimum_mae:.3f}, " +
+        f"MAE raw/gain-0.3={np.average(np.abs(error), weights=weights):.3f}/" +
+        f"{np.average(np.abs(projected), weights=weights):.3f}, " +
         f"wire-request RMS={np.sqrt(np.mean(points[:, 5] ** 2)):.4f}")
 
 

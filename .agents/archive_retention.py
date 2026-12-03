@@ -177,7 +177,7 @@ def enforce(root, evidence, incoming_bytes=0, keep=(), now=None):
   ledger = evidence / 'log-validation-ledger.jsonl'
   report = preview(root, ledger, policy, time.time() if now is None else now, incoming_bytes, keep, evidence)  # noqa: TID251
   if report['projected_bytes'] > report['budget_bytes']:
-    raise ArchiveFull(f"50 GB archive cap: need {report['projected_bytes'] / 1e9:.3f} GB after eligible cleanup; "
+    raise ArchiveFull(f"50 GB archive cap: need {report['projected_bytes'] / 1e9:.3f} GB after eligible cleanup; " +
                       'protected, unvalidated or partial logs prevent this transfer. Review protections or resume/remove partials.')
   plan_sha = hashlib.sha256(json.dumps(report, sort_keys=True).encode()).hexdigest()
   with (evidence / 'rlog-retention-ledger.jsonl').open('a') as stream:
@@ -188,7 +188,7 @@ def enforce(root, evidence, incoming_bytes=0, keep=(), now=None):
   storage = budget_status(root, policy, evidence)
   if storage['archive_bytes'] + incoming_bytes > storage['budget_bytes']:
     raise ArchiveFull('archive changed during capacity reservation; download refused')
-  print(f"Archive (logs + evidence): {storage['archive_bytes'] / 1e9:.3f} / {storage['budget_bytes'] / 1e9:g} GB; "
+  print(f"Archive (logs + evidence): {storage['archive_bytes'] / 1e9:.3f} / {storage['budget_bytes'] / 1e9:g} GB; " +
         f"removed {len(removed)} expired/capacity route(s)")
   return {**storage, 'removed': removed}
 

@@ -432,19 +432,19 @@ def main(argv=None):
   print("Stock-radar command streams:")
   for row in reports["stock_radar"]:
     t = row["transitions"]
-    print(f"  {row['route']}: {row['commands']} ACC_CONTROL frames at {row['command_rate_hz']:.1f} Hz, "
-          f"clean gas {row['clean_gas_seconds']:.1f}s, direct gas->brake {t['direct_gas_to_brake']}, "
+    print(f"  {row['route']}: {row['commands']} ACC_CONTROL frames at {row['command_rate_hz']:.1f} Hz, " +
+          f"clean gas {row['clean_gas_seconds']:.1f}s, direct gas->brake {t['direct_gas_to_brake']}, " +
           f"direct brake->gas {t['direct_brake_to_gas']}")
   print("\nRoute-held-out radar gas model:")
   for row in reports["route_held_out"]:
     m = row["metrics"]
-    print(f"  {row['test_route']}: n={m['n']} MAE={m['mae']:.1f} RMSE={m['rmse']:.1f} "
+    print(f"  {row['test_route']}: n={m['n']} MAE={m['mae']:.1f} RMSE={m['rmse']:.1f} " +
           f"R2={m['r2']:.3f} p90={m['p90_abs_error']:.1f}")
   print("\nOpenPilot commands scored against pooled radar model:")
   for row in reports["custom_against_radar"]:
     m = row["metrics"]
     if m["n"]:
-      print(f"  {row['route']}: n={m['n']} MAE={m['mae']:.1f} RMSE={m['rmse']:.1f} "
+      print(f"  {row['route']}: n={m['n']} MAE={m['mae']:.1f} RMSE={m['rmse']:.1f} " +
             f"R2={m['r2']:.3f} bias={row['bias']:+.1f}")
     else:
       print(f"  {row['route']}: no clean gas samples")

@@ -97,9 +97,10 @@ This checkout also exposes a small set of explicit VS Code tasks in
 - **Validate One Route** re-runs the authoritative validator for one already-local route without
   pulling anything. **Inspect Following Trace** prints the planner → `carControl` → wire → `aEgo`
   trace for the same route; both tasks prompt for a route ID or unique prefix.
-- **Inspect Upstream Delta** fetches the two upstream remotes and prints history-only object counts
-  plus the recent 20 commits in both directions of the parent and nested delta, along with the
-  upstream-pinned nested commit. The counts describe commit identity, so a cherry-picked change
+- **Inspect Upstream Delta** fetches the upstream parent `master` and its exact pinned `opendbc_repo`
+  commit, then prints history-only object counts plus the recent 20 commits in both directions of
+  the parent and nested delta (comparing `opendbc_repo` against OpenPilot's pinned commit, not
+  `opendbc`'s `upstream/master`). The counts describe commit identity, so a cherry-picked change
   can be source-equivalent while still appearing in both histories; inspect the actual diff before
   importing anything. **Sync Upstream Locally**
   runs `.agents/sync_upstream.py`; it preserves existing history and requires both repositories
@@ -117,9 +118,10 @@ This checkout also exposes a small set of explicit VS Code tasks in
   `tools/deploy_ody_op.sh deploy`; its `verify` command is read-only.
 The former **Recover device on sunnypilot/staging** and **Verify device on sunnypilot/staging**
 VS Code tasks were removed after repeated unreliable swaps. `tools/deploy_staging.sh` remains only
-as an explicit manual fallback for a deliberate recovery; it destructively switches
-`/data/openpilot` to the official Sunnypilot `origin/staging`, sets `UpdaterTargetBranch=staging`
-and `AlphaLongitudinalEnabled=0`, reboots, and verifies exact state after reconnecting. It accepts
-`ODYSSEY_DEVICE` and `ODYSSEY_SSH_KEY` overrides.
+as an explicit manual fallback for a deliberate recovery; it checks offroad and ignition-off state
+before destructively switching `/data/openpilot` to the official Sunnypilot `origin/staging`, setting
+`UpdaterTargetBranch=staging` and `AlphaLongitudinalEnabled=0`, rechecking offroad/ignition state,
+rebooting, and verifying exact state after reconnecting. It accepts `ODYSSEY_DEVICE` and
+`ODYSSEY_SSH_KEY` overrides.
 
 Project agent guidance lives in [`../AGENTS.md`](../AGENTS.md) and [`../.agents/`](../.agents/).

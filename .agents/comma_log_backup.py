@@ -242,8 +242,8 @@ class Backup:
     namespace = self.client.info(destination)['uid']
     completed = 0
     with sqlite3.connect(self.root / 'receipts.sqlite') as receipts:
-      receipts.execute('CREATE TABLE IF NOT EXISTS receipts '
-                       '(namespace TEXT, segment TEXT, fingerprint TEXT, sha256 TEXT, '
+      receipts.execute('CREATE TABLE IF NOT EXISTS receipts ' +
+                       '(namespace TEXT, segment TEXT, fingerprint TEXT, sha256 TEXT, ' +
                        'PRIMARY KEY(namespace, segment))')
       sources = []
       verified = 0

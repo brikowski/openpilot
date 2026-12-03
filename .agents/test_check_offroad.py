@@ -349,3 +349,14 @@ def test_reboot_connection_checks_liveness_and_propagates_failure(ssh_key):
   if ssh_key:
     expected += ["-i", ssh_key]
   assert result.stdout.splitlines() == expected + ["comma@example.invalid", command]
+
+
+def test_staging_deploy_checks_offroad_before_switch_and_reboot():
+  root = Path(__file__).parents[1]
+  script = (root / "tools/deploy_staging.sh").read_text()
+  assert "--ignition-off" in script
+  command = script.split('local command="', 1)[1].split('\n"\n', 1)[0]
+  switch_idx = command.index("tools/op.sh switch origin staging")
+  reboot_idx = command.index("sudo reboot")
+  assert command.index("$OFFROAD_CHECK") < switch_idx
+  assert command.index("ODY_OFFROAD_CHECK", switch_idx) < reboot_idx

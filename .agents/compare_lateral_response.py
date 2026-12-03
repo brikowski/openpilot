@@ -310,8 +310,8 @@ def route_report(messages, route, provenance):
               'output_mismatches': int(np.sum(~output_agreement(wire, d['output']))), 'bad_packets': bad_packets},
     'faults_or_overrides': int(np.sum(np.any(d['state'][:, 2:5] > .5, axis=1))),
     'exposure': exposure, 'blocks': blocks,
-    'scope': 'Physical motion and controller tracking; TX/carOutput agreement is not EPS acceptance. '
-          'Learned calibration is reported as part of the configuration, not matched away. '
+    'scope': 'Physical motion and controller tracking; TX/carOutput agreement is not EPS acceptance. ' +
+          'Learned calibration is reported as part of the configuration, not matched away. ' +
           'Diagnostic thresholds select events; they do not authorize tuning.'}
 
 
@@ -382,9 +382,9 @@ def comparison(candidate, baseline):
   return {'assessment': 'inconclusive' if not primary['pairs'] or not exact else 'matched_observations_for_review',
     'next_evidence': gap, 'comparisons': rows, 'match_limits': MATCH_LIMITS,
     'provenance': {k: [dict(route=r['route'], **r['provenance']) for r in v] for k, v in [('candidate', candidate), ('baseline', baseline)]},
-    'decision_rule': 'Increase only after source-qualified fixed-configuration exposure demonstrates '
-      'repeatable stock-cap undertracking and an attributable improvement without unacceptable '
-      'faults, overrides or ordinary-turn regression. Feedback-gated pre/post improvement alone '
+    'decision_rule': 'Increase only after source-qualified fixed-configuration exposure demonstrates ' +
+      'repeatable stock-cap undertracking and an attributable improvement without unacceptable ' +
+      'faults, overrides or ordinary-turn regression. Feedback-gated pre/post improvement alone ' +
       'does not meet that rule. Missing overlap is not evidence of equal strength.'}
 
 
@@ -443,7 +443,7 @@ def main():
       args.output.write_text(json.dumps(result, indent=2, allow_nan=False)+'\n')
     print(result['assessment']+': '+result['next_evidence'])
     for row in result['comparisons']:
-      print(f"{row['exposure']} width={row['width']} driver={row['driver_limit']} tolerance={row['tolerance_scale']}: "
+      print(f"{row['exposure']} width={row['width']} driver={row['driver_limit']} tolerance={row['tolerance_scale']}: " +
             f"{len(row['pairs'])} unique turn pairs; body MAE change={row['body_mae_change']}")
 
 

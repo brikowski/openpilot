@@ -92,16 +92,16 @@ def main():
     c, ce = uphill_points(candidate, band)
     b, be = uphill_points(baseline, band)
     result = matched_response(c, b)
-    print(f"{band}: candidate episodes={ce}, baseline episodes={be}, "
-          f"matched={result['matched']}/{result['candidate_samples']}, "
-          f"baseline unique={result['unique_baseline']}, "
+    print(f"{band}: candidate episodes={ce}, baseline episodes={be}, " +
+          f"matched={result['matched']}/{result['candidate_samples']}, " +
+          f"baseline unique={result['unique_baseline']}, " +
           f"gears={result['candidate_gears']}/{result['baseline_gears']}")
     if result["matched"]:
-      print(f"  aEgo-carControl median={result['candidate_median']:+.3f}/"
-            f"{result['baseline_median']:+.3f}, MAE={result['candidate_mae']:.3f}/"
-            f"{result['baseline_mae']:.3f}, paired median delta="
+      print(f"  aEgo-carControl median={result['candidate_median']:+.3f}/" +
+            f"{result['baseline_median']:+.3f}, MAE={result['candidate_mae']:.3f}/" +
+            f"{result['baseline_mae']:.3f}, paired median delta=" +
             f"{result['paired_median_delta']:+.3f} m/s2")
-      print(f"  matched speed/request/pitch medians={np.round(result['candidate_features'], 3)}/"
+      print(f"  matched speed/request/pitch medians={np.round(result['candidate_features'], 3)}/" +
             f"{np.round(result['baseline_features'], 3)}")
 
 
