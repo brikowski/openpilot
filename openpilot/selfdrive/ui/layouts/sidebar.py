@@ -7,7 +7,9 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, FONT_SCALE
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.lib.text_measure import measure_text_cached
+from openpilot.system.ui.lib.wifi_manager import normalize_ssid
 from openpilot.system.ui.widgets import Widget
+from openpilot.system.ui.widgets.label import gui_label
 
 SIDEBAR_WIDTH = 300
 METRIC_HEIGHT = 126
@@ -16,6 +18,7 @@ METRIC_MARGIN = 30
 FONT_SIZE = 35
 
 SETTINGS_BTN = rl.Rectangle(50, 35, 200, 117)
+NETWORK_BTN = rl.Rectangle(10, 170, 280, 140)
 HOME_BTN = rl.Rectangle(60, 860, 180, 180)
 
 ThermalStatus = log.DeviceState.ThermalStatus
@@ -84,12 +87,18 @@ class Sidebar(Widget):
     self._on_settings_click: Callable | None = None
     self._on_flag_click: Callable | None = None
     self._open_settings_callback: Callable | None = None
+    self._on_network_click: Callable | None = None
+    self._wifi_manager = None
 
   def set_callbacks(self, on_settings: Callable | None = None, on_flag: Callable | None = None,
-                    open_settings: Callable | None = None):
+                    open_settings: Callable | None = None, on_network: Callable | None = None):
     self._on_settings_click = on_settings
     self._on_flag_click = on_flag
     self._open_settings_callback = open_settings
+    self._on_network_click = on_network
+
+  def set_wifi_manager(self, wifi_manager):
+    self._wifi_manager = wifi_manager
 
   def _render(self, rect: rl.Rectangle):
     # Background
@@ -150,6 +159,9 @@ class Sidebar(Widget):
     elif self._recording_audio and rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._mic_indicator_rect):
       if self._open_settings_callback:
         self._open_settings_callback()
+    elif (not ui_state.started or ui_state.parked) and rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), NETWORK_BTN):
+      if self._on_network_click:
+        self._on_network_click()
 
   def _draw_buttons(self, rect: rl.Rectangle):
     mouse_pos = rl.get_mouse_position()
@@ -178,7 +190,23 @@ class Sidebar(Widget):
       rl.draw_texture_ex(self._mic_img, rl.Vector2(self._mic_indicator_rect.x + (self._mic_indicator_rect.width - self._mic_img.width) / 2,
                          self._mic_indicator_rect.y + (self._mic_indicator_rect.height - self._mic_img.height) / 2), 0.0, 1.0, Colors.WHITE)
 
+  def _get_network_label(self) -> str:
+    if (not ui_state.started or ui_state.parked) and self._net_type == NETWORK_TYPES[NetworkType.wifi] and self._wifi_manager is not None:
+      if self._wifi_manager.is_tethering_active():
+        return tr("Tethering")
+      if self._wifi_manager.connected_ssid:
+        return normalize_ssid(self._wifi_manager.connected_ssid)
+    return tr(self._net_type)
+
   def _draw_network_indicator(self, rect: rl.Rectangle):
+    mouse_pos = rl.get_mouse_position()
+    mouse_down = self.is_pressed and rl.is_mouse_button_down(rl.MouseButton.MOUSE_BUTTON_LEFT)
+    network_pressed = (
+      (not ui_state.started or ui_state.parked) and self._on_network_click is not None and mouse_down and
+      rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), NETWORK_BTN)
+    )
+    active_color = Colors.BUTTON_PRESSED if network_pressed else Colors.WHITE
+
     # Signal strength dots
     x_start = rect.x + 58
     y_pos = rect.y + 196
@@ -186,15 +214,15 @@ class Sidebar(Widget):
     dot_spacing = 37
 
     for i in range(5):
-      color = Colors.WHITE if i < self._net_strength else Colors.GRAY
+      color = active_color if i < self._net_strength else Colors.GRAY
       x = int(x_start + i * dot_spacing + dot_size // 2)
       y = int(y_pos + dot_size // 2)
       rl.draw_circle(x, y, dot_size // 2, color)
 
-    # Network type text
-    text_y = rect.y + 247
-    text_pos = rl.Vector2(rect.x + 58, text_y)
-    rl.draw_text_ex(self._font_regular, tr(self._net_type), text_pos, FONT_SIZE, 0, Colors.WHITE)
+    # Network type / offroad SSID text
+    max_width = rect.width - 140 if self._recording_audio else rect.width - 68
+    label_rect = rl.Rectangle(rect.x + 48, rect.y + 240, max_width, 48)
+    gui_label(label_rect, self._get_network_label(), 38, active_color, font_weight=FontWeight.MEDIUM, elide_right=True)
 
   def _draw_metrics(self, rect: rl.Rectangle):
     metrics = [(self._temp_status, 338), (self._panda_status, 496), (self._connect_status, 654)]

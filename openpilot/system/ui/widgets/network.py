@@ -3,7 +3,7 @@ from functools import partial
 from typing import cast
 
 import raylib_nb as rl
-from openpilot.system.ui.lib.application import gui_app, TextAlignment
+from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.scroll_panel import GuiScrollPanel
 from openpilot.system.ui.lib.wifi_manager import WifiManager, SecurityType, Network, MeteredType, normalize_ssid
@@ -32,6 +32,7 @@ STRENGTH_ICONS = [
 class PanelType(IntEnum):
   WIFI = 0
   ADVANCED = 1
+  SAVED = 2
 
 
 class UIState(IntEnum):
@@ -61,6 +62,9 @@ class NetworkUI(Widget):
     self._current_panel: PanelType = PanelType.WIFI
     self._wifi_panel = self._child(WifiManagerUI(wifi_manager))
     self._advanced_panel = self._child(AdvancedNetworkSettings(wifi_manager))
+    self._saved_panel = self._child(SavedNetworksUI(wifi_manager))
+    if hasattr(self._advanced_panel, "set_open_saved_callback"):
+      self._advanced_panel.set_open_saved_callback(lambda: self._set_current_panel(PanelType.SAVED))
     self._nav_button = self._child(NavButton(tr("Advanced")))
     self._nav_button.set_click_callback(self._cycle_panel)
 
@@ -71,8 +75,19 @@ class NetworkUI(Widget):
   def _cycle_panel(self):
     if self._current_panel == PanelType.WIFI:
       self._set_current_panel(PanelType.ADVANCED)
+    elif self._current_panel == PanelType.SAVED:
+      self._set_current_panel(PanelType.ADVANCED)
     else:
       self._set_current_panel(PanelType.WIFI)
+
+  def _get_wifi_header_text(self) -> tuple[str, str, rl.Color]:
+    if self._wifi_manager.is_tethering_active():
+      return tr("Tethering Active"), self._wifi_manager.ipv4_address or tr("Hotspot enabled"), rl.Color(128, 216, 166, 255)
+    if self._wifi_manager.connected_ssid:
+      return normalize_ssid(self._wifi_manager.connected_ssid), self._wifi_manager.ipv4_address or tr("Connected"), rl.Color(128, 216, 166, 255)
+    if self._wifi_manager.connecting_to_ssid:
+      return tr("Connecting..."), normalize_ssid(self._wifi_manager.connecting_to_ssid), rl.Color(218, 202, 37, 255)
+    return tr("Wi-Fi"), tr("Not connected"), rl.Color(175, 185, 195, 255)
 
   def _render(self, _):
     # subtract button
@@ -81,7 +96,21 @@ class NetworkUI(Widget):
     if self._current_panel == PanelType.WIFI:
       self._nav_button.text = tr("Advanced")
       self._nav_button.set_position(self._rect.x + self._rect.width - self._nav_button.rect.width, self._rect.y + 20)
+      header_w = max(0, self._rect.width - self._nav_button.rect.width - 30)
+      title, detail, detail_color = self._get_wifi_header_text()
+      gui_label(rl.Rectangle(self._rect.x, self._rect.y + 8, header_w, 60), title, font_size=54,
+                font_weight=FontWeight.MEDIUM, elide_right=True)
+      gui_label(rl.Rectangle(self._rect.x, self._rect.y + 70, header_w, 48), detail, font_size=42,
+                color=detail_color, font_weight=FontWeight.MEDIUM, elide_right=True)
       self._wifi_panel.render(content_rect)
+    elif self._current_panel == PanelType.SAVED:
+      self._nav_button.text = tr("Back")
+      self._nav_button.set_position(self._rect.x, self._rect.y + 20)
+      header_x = self._rect.x + self._nav_button.rect.width + 30
+      header_w = max(0, self._rect.width - self._nav_button.rect.width - 30)
+      gui_label(rl.Rectangle(header_x, self._rect.y + 20, header_w, self._nav_button.rect.height),
+                tr("Saved Networks"), font_size=54, font_weight=FontWeight.MEDIUM, elide_right=True)
+      self._saved_panel.render(content_rect)
     else:
       self._nav_button.text = tr("Back")
       self._nav_button.set_position(self._rect.x, self._rect.y + 20)
@@ -144,8 +173,12 @@ class AdvancedNetworkSettings(Widget):
                              action_item=self._auto_open_action,
                              callback=lambda: wifi_manager.set_auto_connect_open_wifi(self._auto_open_action.get_state()))
 
+    self._open_saved_callback = None
+    self._saved_networks_btn = button_item(lambda: tr("Saved Networks"), lambda: tr("MANAGE"), callback=self._open_saved_networks)
+
     items: list[Widget] = [
       auto_open_btn,
+      self._saved_networks_btn,
       tethering_btn,
       tethering_password_btn,
       text_item(lambda: tr("IP Address"), lambda: self._wifi_manager.ipv4_address),
@@ -253,8 +286,17 @@ class AdvancedNetworkSettings(Widget):
     self._keyboard.set_callback(update_password)
     gui_app.push_widget(self._keyboard)
 
+  def set_open_saved_callback(self, callback):
+    self._open_saved_callback = callback
+
+  def _open_saved_networks(self):
+    if self._open_saved_callback is not None:
+      self._open_saved_callback()
+
   def _update_state(self):
     self._wifi_manager.process_callbacks()
+    saved_count = len(self._wifi_manager.saved_ssids)
+    self._saved_networks_btn.action_item.set_value(f"{saved_count} saved")
 
     # If not using prime SIM, show GSM settings and enable IPv4 forwarding
     show_cell_settings = self._prime_state.get_type() in self._cell_prime_types
@@ -265,6 +307,63 @@ class AdvancedNetworkSettings(Widget):
 
   def _render(self, _):
     self._scroller.render(self._rect)
+
+
+class SavedNetworksUI(Widget):
+  def __init__(self, wifi_manager: WifiManager):
+    super().__init__()
+    self._wifi_manager = wifi_manager
+    self._scroll_panel = GuiScrollPanel()
+    self._forget_buttons: dict[str, Button] = {}
+
+  def _confirm_forget(self, ssid: str):
+    def handle_confirm(result: DialogResult):
+      if result == DialogResult.CONFIRM:
+        self._wifi_manager.forget_connection(ssid)
+
+    dialog = ConfirmDialog(tr('Forget Wi-Fi Network "{}"?').format(normalize_ssid(ssid)),
+                           tr("Forget"), tr("Cancel"), callback=handle_confirm)
+    gui_app.push_widget(dialog)
+
+  def _get_forget_button(self, ssid: str) -> Button:
+    btn = self._forget_buttons.get(ssid)
+    if btn is None:
+      btn = Button(tr("Forget"), partial(self._confirm_forget, ssid), button_style=ButtonStyle.FORGET_WIFI, font_size=45)
+      btn.set_touch_valid_callback(lambda: self._scroll_panel.is_touch_valid())
+      self._forget_buttons[ssid] = btn
+    return btn
+
+  def _render(self, rect: rl.Rectangle):
+    ssids = self._wifi_manager.saved_ssids
+    if not ssids:
+      gui_label(rect, tr("No saved Wi-Fi networks"), 60, alignment=TextAlignment.CENTER)
+      return
+
+    content_rect = rl.Rectangle(rect.x, rect.y, rect.width, len(ssids) * ITEM_HEIGHT)
+    offset = self._scroll_panel.update(rect, content_rect)
+    connected_ssid = self._wifi_manager.connected_ssid
+
+    rl.begin_scissor_mode(int(rect.x), int(rect.y), int(rect.width), int(rect.height))
+    for i, ssid in enumerate(ssids):
+      y_offset = rect.y + i * ITEM_HEIGHT + offset
+      item_rect = rl.Rectangle(rect.x, y_offset, rect.width, ITEM_HEIGHT)
+      if not rl.check_collision_recs(item_rect, rect):
+        continue
+
+      forget_rect = rl.Rectangle(item_rect.x + item_rect.width - 220, item_rect.y + (ITEM_HEIGHT - 80) / 2, 200, 80)
+      status_w = 180 if ssid == connected_ssid else 0
+      ssid_rect = rl.Rectangle(item_rect.x, item_rect.y, max(0, forget_rect.x - item_rect.x - status_w - 20), ITEM_HEIGHT)
+      gui_label(ssid_rect, normalize_ssid(ssid), font_size=55, font_weight=FontWeight.NORMAL, elide_right=True)
+      if ssid == connected_ssid:
+        status_rect = rl.Rectangle(forget_rect.x - status_w - 15, item_rect.y, status_w, ITEM_HEIGHT)
+        gui_label(status_rect, tr("Connected"), font_size=36, color=rl.Color(128, 216, 166, 255),
+                  alignment=TextAlignment.RIGHT, elide_right=True)
+      self._get_forget_button(ssid).render(forget_rect)
+
+      if i < len(ssids) - 1:
+        line_y = int(item_rect.y + item_rect.height - 1)
+        rl.draw_line(int(item_rect.x), line_y, int(item_rect.x + item_rect.width), line_y, rl.LIGHTGRAY)
+    rl.end_scissor_mode()
 
 
 class WifiManagerUI(Widget):

@@ -1,11 +1,11 @@
 import colorsys
 import numpy as np
 import raylib_nb as rl
-from openpilot.cereal import messaging
+from openpilot.cereal import log, messaging
 from opendbc.car.structs import car
 from dataclasses import dataclass, field
 from openpilot.common.params import Params
-from openpilot.selfdrive.ui.onroad.lead_bar import LeadBar
+from openpilot.selfdrive.ui.onroad.lead_bar import LANE_EDGES, LANE_LINE_PROB, LeadBar, StopBar
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -40,6 +40,7 @@ class ModelRenderer(Widget):
     self._lane_line_probs = np.zeros(4, dtype=np.float32)
     self._road_edge_stds = np.zeros(2, dtype=np.float32)
     self._lead_vehicles = [LeadBar(), LeadBar()]
+    self._stop_bar = StopBar()
     self._path_offset_z = HEIGHT_INIT[0]
     self._path_half_width = 0.9  # m
 
@@ -116,9 +117,11 @@ class ModelRenderer(Widget):
 
     if render_lead_indicator and radar_state:
       self._update_leads(radar_state, self._path.raw_points[:, 0])
+      self._update_stop_bar(sm, radar_state, model_updated)
       self._draw_lead_indicator()
     else:
       self._lead_vehicles = [LeadBar(), LeadBar()]
+      self._stop_bar = StopBar()
 
   def _update_raw_points(self, model):
     """Update raw 3D points from model data"""
@@ -135,15 +138,53 @@ class ModelRenderer(Widget):
     self._acceleration_x = np.array(model.acceleration.x, dtype=np.float32)
 
   def _update_leads(self, radar_state, path_x_array):
-    for lead, data in zip(self._lead_vehicles, (radar_state.leadOne, radar_state.leadTwo), strict=True):
+    sm = ui_state.sm
+    alive = getattr(sm, 'alive', {})
+    recv_frame = getattr(sm, 'recv_frame', {})
+    lp_ok = alive.get('longitudinalPlan', False) and recv_frame.get('longitudinalPlan', 0) > ui_state._started_frame
+    cs_ok = alive.get('carState', False) and recv_frame.get('carState', 0) > ui_state._started_frame
+    v_ego = float(sm['carState'].vEgo) if cs_ok else 0.0
+    a_target = float(sm['longitudinalPlan'].aTarget) if lp_ok else 0.0
+
+    for i, (lead, data) in enumerate(zip(self._lead_vehicles, (radar_state.leadOne, radar_state.leadTwo), strict=True)):
       visible = data.present and 0 < data.dRel < MAX_DRAW_DISTANCE and len(path_x_array) > 0
       if not visible or abs(data.yRel - lead.y_filter.x) > 3.0:
         lead.d_filter.initialized = lead.y_filter.initialized = False
       lead.fade_filter.update(.8 if visible else 0.)
+      braking_for_stopped_lead = (i == 0 and visible and v_ego > 1.0 and (v_ego + data.vRel) < 2.5 and a_target < -0.4)
+      lead.brake_filter.update(1.0 if braking_for_stopped_lead else 0.0)
       if visible:
         lead.bar = lead.project(self._car_space_transform, self._path.raw_points, self._path_offset_z,
                                 lead.d_filter.update(data.dRel + RADAR_TO_CAMERA), lead.y_filter.update(data.yRel),
                                 max_length=12 * self._rect.height / 240)
+
+  def _update_stop_bar(self, sm, radar_state, model_updated: bool):
+    lane = self._path.raw_points
+    alive = getattr(sm, 'alive', {})
+    recv_frame = getattr(sm, 'recv_frame', {})
+    v_ego = float(sm['carState'].vEgo) if alive.get('carState', False) else 0.0
+    lp_ok = alive.get('longitudinalPlan', False) and recv_frame.get('longitudinalPlan', 0) > ui_state._started_frame
+    e2e_braking = False
+    if lp_ok:
+      lp = sm['longitudinalPlan']
+      e2e_braking = (lp.longitudinalPlanSource == log.LongitudinalPlan.LongitudinalPlanSource.e2e and
+                     (lp.aTarget < -0.25 or lp.shouldStop))
+
+    lead_distances = [d.dRel + RADAR_TO_CAMERA for d in (radar_state.leadOne, radar_state.leadTwo) if d.present]
+    planning_stop = self._stop_bar.update(sm['modelV2'], model_updated, v_ego, lead_distances, e2e_braking=e2e_braking)
+    d_stop = self._stop_bar.d + RADAR_TO_CAMERA
+    visible = planning_stop and d_stop < MAX_DRAW_DISTANCE and len(lane) > 0
+    self._stop_bar.fade_filter.update(0.95 if visible else 0.0)
+    if visible:
+      path_y = np.interp(d_stop, lane[:, 0], lane[:, 1])
+      edges = []
+      for f, ll, prob, default in zip(self._stop_bar.edges, self._lane_lines[1:3], self._lane_line_probs[1:3], LANE_EDGES, strict=True):
+        line = ll.raw_points
+        y = float(np.interp(d_stop, line[:, 0], line[:, 1]) - path_y) if prob > LANE_LINE_PROB and len(line) else default
+        edges.append(f.update(y))
+      self._stop_bar.bar = self._stop_bar.project(self._car_space_transform, lane, self._path_offset_z,
+                                                  d_stop, 0.0, max_length=18 * self._rect.height / 240,
+                                                  edges=(edges[0], edges[1]))
 
   def _update_model(self, lead, path_x_array):
     """Update model visualization data based on model message"""
@@ -249,6 +290,7 @@ class ModelRenderer(Widget):
   def _draw_lead_indicator(self):
     for lead in self._lead_vehicles:
       lead.draw(self._rect, self._draw_offset())
+    self._stop_bar.draw(self._rect, self._draw_offset())
 
   @staticmethod
   def _get_path_length_idx(pos_x_array: np.ndarray, path_distance: float) -> int:

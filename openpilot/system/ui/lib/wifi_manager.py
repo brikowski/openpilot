@@ -260,6 +260,7 @@ class WifiManager:
         self._add_tethering_connection()
 
       self._init_wifi_state()
+      self._update_active_connection_info()
 
       self._tethering_password = self._get_tethering_password()
       self._scan_thread.start()
@@ -355,9 +356,21 @@ class WifiManager:
   def tethering_password(self) -> str:
     return self._tethering_password
 
+  @property
+  def saved_ssids(self) -> list[str]:
+    ephemeral_open_ssid = (self._auto_open_connection.ssid
+                           if self._auto_open_connection is not None and
+                              self._connections.get(self._auto_open_connection.ssid) in self._non_autoconnect_paths
+                           else None)
+    connected = self.connected_ssid
+    ssids = [ssid for ssid in self._connections if ssid != self._tethering_ssid and ssid != ephemeral_open_ssid]
+    return sorted(ssids, key=lambda s: (s != connected, s.lower()))
+
   def _set_connecting(self, ssid: str | None):
     # Called by user action, or sequentially from state change handler
     self._user_epoch += 1
+    if ssid is None:
+      self._ipv4_address = ""
     self._wifi_state = WifiState(ssid=ssid, status=ConnectStatus.DISCONNECTED if ssid is None else ConnectStatus.CONNECTING)
 
   def _enqueue_callbacks(self, cbs: list[Callable], *args):

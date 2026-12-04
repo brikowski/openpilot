@@ -95,3 +95,76 @@ def test_stock_lead_render_requires_longitudinal_control_and_radar(renderer, mon
   monkeypatch.setattr(widget, '_draw_lead_indicator', lambda: draws.append(True))
   widget._render(widget._rect)
   assert bool(draws) == visible
+
+
+def test_stop_bar_projects_lane_wide_amber_to_red_and_hides_behind_lead(monkeypatch, tmp_path):
+  import raylib_nb as rl
+  from openpilot.selfdrive.ui.onroad import lead_bar
+
+  monkeypatch.setenv('PARAMS_ROOT', str(tmp_path / 'params'))
+  monkeypatch.setenv('SCALE', '1')
+
+  stop = lead_bar.StopBar()
+  x = np.linspace(0, 100, 33)
+  lane = np.column_stack((x, x * 0, x * 0))
+  transform = np.array([[1080, 1000, 0], [540, 0, 1000], [1, 0, 0]], dtype=np.float32)
+  rect = rl.Rectangle(0, 0, 2160, 1080)
+
+  model = SimpleNamespace(
+    velocity=SimpleNamespace(x=[12.0, 6.0, 0.2]),
+    position=SimpleNamespace(x=[0.0, 15.0, 30.0], xStd=[0.5, 0.8, 1.0]),
+  )
+
+  for _ in range(25):
+    stop.update(model, True, 10.0, [], e2e_braking=False)
+  assert stop.visible
+  stop.fade_filter.update(0.95)
+  stop.bar = stop.project(transform, lane, 1.22, stop.d, 0.0, max_length=18.0, edges=(-1.8, 1.8))
+
+  draws = []
+  monkeypatch.setattr(lead_bar, 'draw_polygon', lambda r, pts, c: draws.append((pts, c)) if len(pts) else None)
+  stop.draw(rect)
+  assert len(draws) == 2
+  assert len(draws[-1][0]) == 4 and np.isfinite(draws[-1][0]).all()
+  amber_color = draws[-1][1]
+  assert amber_color.r == 255 and amber_color.g > 100 and amber_color.a > 0
+
+  # Committed e2e braking shifts smoothly toward vivid red
+  for _ in range(25):
+    stop.update(model, True, 10.0, [], e2e_braking=True)
+  draws.clear()
+  stop.draw(rect)
+  red_color = draws[-1][1]
+  assert red_color.g < amber_color.g
+
+  # Presence of a closer lead car hides the stop bar
+  for _ in range(25):
+    stop.update(model, True, 10.0, [20.0], e2e_braking=True)
+  assert not stop.visible
+
+
+def test_lead_bar_tints_warm_when_braking_for_stopped_lead_and_stays_white_cruising(monkeypatch, tmp_path):
+  import raylib_nb as rl
+  from openpilot.selfdrive.ui.onroad import lead_bar
+
+  monkeypatch.setenv('PARAMS_ROOT', str(tmp_path / 'params'))
+  monkeypatch.setenv('SCALE', '1')
+
+  lb = lead_bar.LeadBar()
+  x = np.linspace(0, 100, 33)
+  lane = np.column_stack((x, x * 0, x * 0))
+  transform = np.array([[1080, 1000, 0], [540, 0, 1000], [1, 0, 0]], dtype=np.float32)
+  rect = rl.Rectangle(0, 0, 2160, 1080)
+  lb.fade_filter.x = 0.8
+  lb.bar = lb.project(transform, lane, 1.22, 20.0, 0.0)
+
+  draws = []
+  monkeypatch.setattr(lead_bar, 'draw_polygon', lambda r, pts, c: draws.append(c) if len(pts) else None)
+  lb.draw(rect)
+  assert (draws[-1].r, draws[-1].g, draws[-1].b) == (255, 255, 255)
+
+  for _ in range(25):
+    lb.brake_filter.update(1.0)
+  draws.clear()
+  lb.draw(rect)
+  assert draws[-1].r == 255 and draws[-1].g < 150 and draws[-1].b < 150

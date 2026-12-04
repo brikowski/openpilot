@@ -294,3 +294,248 @@ def test_following_preference_is_shared_across_eco_states(monkeypatch, tmp_path,
     message.personality = personality
     layout._update_state()
     assert selected() == personality
+
+
+def test_read_git_short_sha_handles_repo_submodule_packed_refs_and_missing(tmp_path):
+  from openpilot.selfdrive.ui.widgets.offroad_home import read_git_short_sha
+
+  repo = tmp_path / "repo"
+  (repo / ".git" / "refs" / "heads").mkdir(parents=True)
+  (repo / ".git" / "HEAD").write_text("ref: refs/heads/ody-op-test\n")
+  (repo / ".git" / "refs" / "heads" / "ody-op-test").write_text("abcdef1234567890\n")
+  assert read_git_short_sha(repo) == "abcdef1"
+
+  sub = tmp_path / "sub"
+  sub.mkdir()
+  sub_git = tmp_path / "modules" / "sub"
+  sub_git.mkdir(parents=True)
+  (sub / ".git").write_text(f"gitdir: {sub_git}\n")
+  (sub_git / "HEAD").write_text("ref: refs/heads/main\n")
+  (sub_git / "packed-refs").write_text("# pack-refs\n1234567890abcdef refs/heads/main\n")
+  assert read_git_short_sha(sub) == "1234567"
+
+  missing = tmp_path / "missing"
+  missing.mkdir()
+  assert read_git_short_sha(missing) == ""
+
+
+@pytest.mark.parametrize("started,parked,expected_calls", [(False, False, 1), (True, True, 1), (True, False, 0)])
+def test_sidebar_network_tap_and_offroad_ssid(monkeypatch, started, parked, expected_calls):
+  import raylib_nb as rl
+  from openpilot.cereal import log
+  from openpilot.selfdrive.ui.layouts import sidebar as module
+  from openpilot.system.ui.lib.application import MousePos
+
+  state = SimpleNamespace(started=started, parked=parked, recording_audio=False,
+                          panda_type=log.PandaState.PandaType.uno, sm=object())
+  monkeypatch.setattr(module, "ui_state", state)
+  monkeypatch.setattr(module.gui_app, "texture", lambda *args, **kwargs: rl.Texture())
+  monkeypatch.setattr(module.gui_app, "font", lambda *args, **kwargs: rl.Font())
+
+  sb = module.Sidebar()
+  sb._net_type = module.NETWORK_TYPES[log.DeviceState.NetworkType.wifi]
+  wifi_manager = SimpleNamespace(is_tethering_active=lambda: False, connected_ssid="OdysseyGuest")
+  sb.set_wifi_manager(wifi_manager)
+
+  if not started or parked:
+    assert sb._get_network_label() == "OdysseyGuest"
+  else:
+    assert sb._get_network_label() == "Wi-Fi"
+
+  wifi_manager.connected_ssid = None
+  assert sb._get_network_label() == "Wi-Fi"
+
+  network_clicks = []
+  sb.set_callbacks(on_network=lambda: network_clicks.append(True))
+  sb._handle_mouse_release(MousePos(module.NETWORK_BTN.x + 20, module.NETWORK_BTN.y + 20))
+  assert len(network_clicks) == expected_calls
+
+
+def test_network_ui_header_text_and_disconnect_clears_ip(monkeypatch):
+  import raylib_nb as rl
+  from openpilot.system.ui.lib.wifi_manager import WifiManager
+  from openpilot.system.ui.widgets import network as module
+
+  monkeypatch.setattr(module.gui_app, "texture", lambda *args, **kwargs: rl.Texture())
+  monkeypatch.setattr(module.gui_app, "font", lambda *args, **kwargs: rl.Font())
+  monkeypatch.setattr(module, "WifiManagerUI", lambda wm: SimpleNamespace(add_callbacks=lambda *a, **kw: None))
+  monkeypatch.setattr(module, "AdvancedNetworkSettings", lambda wm: SimpleNamespace())
+
+  wm = SimpleNamespace(
+    is_tethering_active=lambda: False,
+    connected_ssid="HomeNet",
+    connecting_to_ssid=None,
+    ipv4_address="192.168.1.42",
+  )
+  ui = module.NetworkUI(wm)
+  assert ui._get_wifi_header_text()[:2] == ("HomeNet", "192.168.1.42")
+
+  wm.connected_ssid = None
+  wm.connecting_to_ssid = "HotelWiFi"
+  assert ui._get_wifi_header_text()[:2] == ("Connecting...", "HotelWiFi")
+
+  wm.connecting_to_ssid = None
+  assert ui._get_wifi_header_text()[:2] == ("Wi-Fi", "Not connected")
+
+  wm.is_tethering_active = lambda: True
+  wm.ipv4_address = "192.168.43.1"
+  assert ui._get_wifi_header_text()[:2] == ("Tethering Active", "192.168.43.1")
+
+  fake_wm = object.__new__(WifiManager)
+  fake_wm._exit = True
+  fake_wm._user_epoch = 0
+  fake_wm._ipv4_address = "192.168.1.42"
+  fake_wm._set_connecting(None)
+  assert fake_wm._ipv4_address == ""
+
+
+def test_home_layout_ad_free_status_actions_and_upload_clearance(monkeypatch, tmp_path):
+  import raylib_nb as rl
+  from openpilot.cereal import log
+  from openpilot.common.params import Params
+  from openpilot.selfdrive.ui.layouts import home as home_module
+  from openpilot.selfdrive.ui.layouts.settings.settings import PanelType
+  from openpilot.selfdrive.ui.widgets import offroad_home as offroad_module
+
+  monkeypatch.setenv("PARAMS_ROOT", str(tmp_path / "params"))
+  params = Params()
+  params.put("GitBranch", "ody-op-test", block=True)
+  params.put("UpdaterCurrentDescription", "0.10.0-dev", block=True)
+
+  repo = tmp_path / "repo"
+  (repo / ".git").mkdir(parents=True)
+  (repo / ".git" / "HEAD").write_text("1234567890abcdef\n")
+  (repo / "opendbc_repo" / ".git").mkdir(parents=True)
+  (repo / "opendbc_repo" / ".git" / "HEAD").write_text("fedcba9876543210\n")
+
+  class SubMaster(dict):
+    seen = {"deviceState": True, "peripheralState": True}
+    valid = {"peripheralState": True}
+
+  ds = SimpleNamespace(freeSpacePercent=64.2, maxTempC=42.0, thermalStatus=log.DeviceState.ThermalStatus.ok)
+  ps = SimpleNamespace(pandaType=log.PandaState.PandaType.uno, voltage=12600)
+  sm = SubMaster(deviceState=ds, peripheralState=ps)
+  state = SimpleNamespace(
+    params=params,
+    started=False,
+    engaged=False,
+    ignition=False,
+    is_release=False,
+    alpha_long_enabled=True,
+    CP=SimpleNamespace(carFingerprint="HONDA_ODYSSEY_5G_MMR", alphaLongitudinalAvailable=True),
+    sm=sm,
+    prime_state=SimpleNamespace(is_paired=lambda: True),
+    is_offroad=lambda: True,
+  )
+  monkeypatch.setattr(offroad_module, "ui_state", state)
+  monkeypatch.setattr(offroad_module.gui_app, "font", lambda *args, **kwargs: rl.Font())
+  dialogs = []
+  monkeypatch.setattr(offroad_module.gui_app, "push_widget", dialogs.append)
+  monkeypatch.setattr(offroad_module.gui_app, "pop_widget", lambda: None)
+
+  monkeypatch.setattr(home_module, "UpdateAlert", lambda: SimpleNamespace(refresh=lambda: False, set_dismiss_callback=lambda cb: None))
+  monkeypatch.setattr(home_module, "OffroadAlert", lambda: SimpleNamespace(refresh=lambda: 0, set_dismiss_callback=lambda cb: None))
+  monkeypatch.setattr(home_module, "LongitudinalModeButton", lambda: SimpleNamespace(set_rect=lambda r: None, set_visible=lambda v: None,
+                                                                                    set_position=lambda x, y: None, is_visible=False,
+                                                                                    render=lambda: None))
+  monkeypatch.setattr(home_module.gui_app, "font", lambda *args, **kwargs: rl.Font())
+
+  layout = home_module.HomeLayout()
+  layout._status_card = offroad_module.DeviceStatusCard(repo_root=repo)
+  wifi_manager = SimpleNamespace(is_tethering_active=lambda: False, connected_ssid="GarageWiFi",
+                                 connecting_to_ssid=None, ipv4_address="10.0.0.55")
+  layout.set_wifi_manager(wifi_manager)
+  layout.set_rect(rl.Rectangle(300, 0, 1860, 1080))
+  layout._update_state()
+  layout._refresh()
+
+  assert layout.left_column_rect.y + layout.left_column_rect.height <= 1080 - 156
+  assert layout.right_column_rect.y + layout.right_column_rect.height <= 1080 - 156
+
+  labels_drawn = []
+  monkeypatch.setattr(offroad_module, "gui_label", lambda rect, text, font_size=0, *a, **kw: labels_drawn.append((text, font_size)))
+  monkeypatch.setattr(offroad_module.rl, "draw_rectangle_rounded", lambda *a: None)
+  monkeypatch.setattr(offroad_module.rl, "draw_rectangle_rounded_lines_ex", lambda *a: None)
+  monkeypatch.setattr(offroad_module.rl, "draw_line", lambda *a: None)
+  layout._status_card._render(layout.left_column_rect)
+
+  texts = [text for text, _ in labels_drawn]
+  assert all(size >= 38 for _, size in labels_drawn)
+  assert "Upgrade Now" not in texts
+  assert "Honda Odyssey 5G MMR" in texts
+  assert "GarageWiFi" in texts
+  assert "10.0.0.55" in texts
+  assert "64% free" in texts
+  assert "42°C" in texts
+  assert "ody-op-test · 1234567" in texts
+  assert "opendbc fedcba9" in texts
+  assert "12.6V" in texts
+
+  # Warning / danger thresholds and hidden when unknown
+  ps.voltage = 12000
+  labels_drawn.clear()
+  layout._status_card._render(layout.left_column_rect)
+  assert ("12.0V", 46) in labels_drawn
+
+  ps.voltage = 11500
+  labels_drawn.clear()
+  layout._status_card._render(layout.left_column_rect)
+  assert ("11.5V", 46) in labels_drawn
+
+  ps.pandaType = log.PandaState.PandaType.unknown
+  labels_drawn.clear()
+  layout._status_card._render(layout.left_column_rect)
+  assert all("V" not in t for t, _ in labels_drawn if t.endswith("V"))
+
+  opened_panels = []
+  layout.set_open_settings_callback(opened_panels.append)
+  layout._actions_card._wifi_btn._click_callback()
+  layout._actions_card._toggles_btn._click_callback()
+  layout._actions_card._software_btn._click_callback()
+  assert opened_panels == [PanelType.NETWORK, PanelType.TOGGLES, PanelType.SOFTWARE]
+
+  layout._actions_card._reboot_btn._click_callback()
+  assert len(dialogs) == 1
+  dialogs[-1]._confirm_button_callback()
+  assert params.get_bool("DoReboot") is True
+
+  layout._actions_card._power_off_btn._click_callback()
+  assert len(dialogs) == 2
+  dialogs[-1]._confirm_button_callback()
+  assert params.get_bool("DoShutdown") is True
+
+
+def test_saved_ssids_and_saved_networks_ui_forget(monkeypatch):
+  import raylib_nb as rl
+  from openpilot.system.ui.lib.wifi_manager import WifiManager
+  from openpilot.system.ui.widgets import network as module
+
+  fake_wm = object.__new__(WifiManager)
+  fake_wm._exit = True
+  fake_wm._tethering_ssid = "comma-hotspot"
+  fake_wm._connections = {
+    "comma-hotspot": "/conn/0",
+    "ZebraHome": "/conn/1",
+    "AlphaCafe": "/conn/2",
+    "AutoOpenGuest": "/conn/3",
+  }
+  fake_wm._non_autoconnect_paths = {"/conn/3"}
+  fake_wm._auto_open_connection = SimpleNamespace(ssid="AutoOpenGuest")
+  fake_wm._wifi_state = SimpleNamespace(ssid="ZebraHome", status=SimpleNamespace())
+  monkeypatch.setattr(WifiManager, "connected_ssid", property(lambda self: "ZebraHome"))
+
+  assert fake_wm.saved_ssids == ["ZebraHome", "AlphaCafe"]
+
+  forgotten = []
+  dialogs = []
+  monkeypatch.setattr(module.gui_app, "font", lambda *args, **kwargs: rl.Font())
+  monkeypatch.setattr(module.gui_app, "push_widget", dialogs.append)
+  monkeypatch.setattr(module.gui_app, "pop_widget", lambda: None)
+
+  wm = SimpleNamespace(saved_ssids=["HomeNet", "OutOfRangeNet"], connected_ssid="HomeNet",
+                       forget_connection=lambda ssid: forgotten.append(ssid))
+  saved_ui = module.SavedNetworksUI(wm)
+  saved_ui._confirm_forget("OutOfRangeNet")
+  assert len(dialogs) == 1
+  dialogs[0]._confirm_button_callback()
+  assert forgotten == ["OutOfRangeNet"]

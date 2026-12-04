@@ -454,3 +454,132 @@ def test_screen_timeout_has_no_setting_and_ignores_legacy_value(display, monkeyp
   layout._update_toggles()
   assert not hasattr(state, 'screen_timeout_enabled')
   assert params.get('OnroadCycleRequested') is None
+
+
+def test_c3x_night_brightness_dims_below_backlight_floor(display, backlight):
+  from openpilot.selfdrive.ui import ui_state as module
+
+  state, device, _ = display
+  assert module.BRIGHTNESS_MIN < module.BACKLIGHT_MIN
+
+  device._update_wakefulness()
+  state.light_sensor = 0.0
+  device._brightness_filter.x = module.BRIGHTNESS_MIN
+  device._update_brightness()
+  assert device._brightness_target == module.BACKLIGHT_MIN
+  expected_dim_alpha = round(255 * (1 - module.BRIGHTNESS_MIN / module.BACKLIGHT_MIN))
+  assert module.gui_app._dim_color.a == expected_dim_alpha
+  assert module.gui_app._dim_color.a > 0
+
+  state.light_sensor = 100.0
+  device._brightness_filter.x = 100.0
+  device._update_brightness()
+  assert device._brightness_target == 100
+  assert module.gui_app._dim_color.a == 0
+
+
+def test_night_wake_policy_suppresses_engage_disengage_and_uses_short_timeout():
+  from openpilot.selfdrive.ui.display_wake import NIGHT_DISPLAY_TIMEOUT
+
+  policy = DisplayWakePolicy()
+  assert policy.update(0.0, DISPLAY_TIMEOUT, ignition=True, started=True, enabled=False,
+                       alert=None, touch=False, offroad_alerts=None, pc=False, dark=True)[0]
+  # Sleep after 60s from initial startup
+  assert not policy.update(61.0, DISPLAY_TIMEOUT, ignition=True, started=True, enabled=False,
+                           alert=None, touch=False, offroad_alerts=None, pc=False, dark=True)[0]
+
+  # Routine engage/disengage at night must NOT wake the screen
+  assert not policy.update(62.0, DISPLAY_TIMEOUT, ignition=True, started=True, enabled=True,
+                           alert=None, touch=False, offroad_alerts=None, pc=False, dark=True)[0]
+  assert not policy.update(63.0, DISPLAY_TIMEOUT, ignition=True, started=True, enabled=False,
+                           alert=None, touch=False, offroad_alerts=None, pc=False, dark=True)[0]
+
+  # Stopping wakes the screen at night with the shorter 15s timeout
+  assert policy.update(64.0, DISPLAY_TIMEOUT, ignition=True, started=True, enabled=True,
+                       alert=None, touch=False, offroad_alerts=None, pc=False, dark=True, stopping=True)[0]
+  assert policy.update(64.0 + NIGHT_DISPLAY_TIMEOUT - 0.5, DISPLAY_TIMEOUT, ignition=True, started=True, enabled=True,
+                       alert=None, touch=False, offroad_alerts=None, pc=False, dark=True, stopping=False)[0]
+  assert not policy.update(64.0 + NIGHT_DISPLAY_TIMEOUT + 0.1, DISPLAY_TIMEOUT, ignition=True, started=True, enabled=True,
+                           alert=None, touch=False, offroad_alerts=None, pc=False, dark=True, stopping=False)[0]
+
+  # An automatic 15s night wake must never shorten an active 60s touch deadline
+  assert policy.update(100.0, DISPLAY_TIMEOUT, ignition=True, started=True, enabled=True,
+                       alert=None, touch=True, offroad_alerts=None, pc=False, dark=True, stopping=False)[0]
+  assert policy.deadline == 160.0
+  assert policy.update(105.0, DISPLAY_TIMEOUT, ignition=True, started=True, enabled=True,
+                       alert=None, touch=False, offroad_alerts=None, pc=False, dark=True, stopping=True)[0]
+  assert policy.deadline == 160.0
+
+
+def test_wake_on_stopping_wakes_only_when_engaged_moving_with_long_control(display, backlight):
+  from openpilot.cereal import log
+
+  state, device, now = display
+  state.has_longitudinal_control = True
+  state.sm['carState'].vEgo = 15.0
+  state.sm['selfdriveState'].enabled = True
+  state.sm.alive['modelV2'] = True
+  state.sm.recv_frame['modelV2'] = 100
+  state.sm['modelV2'] = SimpleNamespace(
+    velocity=SimpleNamespace(x=[15.0, 10.0, 0.2]),
+    position=SimpleNamespace(x=[0.0, 15.0, 30.0]),
+  )
+  state.sm.alive['longitudinalPlan'] = True
+  state.sm.recv_frame['longitudinalPlan'] = 100
+  state.sm['longitudinalPlan'] = SimpleNamespace(
+    aTarget=-1.2,
+    shouldStop=False,
+    longitudinalPlanSource=log.LongitudinalPlan.LongitudinalPlanSource.e2e,
+  )
+
+  # First sleep the display at night (engagement changes at night don't wake)
+  state.light_sensor = 0.0
+  state.sm['selfdriveState'].enabled = False
+  device._update_wakefulness()
+  now[0] = DISPLAY_TIMEOUT + 3
+  device._update_wakefulness()
+  assert not device.awake
+
+  # Single-frame blip does not wake; sustained frames while engaged & moving DO wake
+  state.sm['selfdriveState'].enabled = True
+  device._update_wakefulness()
+  assert not device.awake
+  for _ in range(15):
+    now[0] += 0.05
+    device._update_wakefulness()
+  assert device.awake
+
+  # Stopped at light (vEgo <= 0.5) drops stop-wake hold
+  state.sm['carState'].vEgo = 0.0
+  now[0] += 0.05
+  device._update_wakefulness()
+  assert not device._stop_wake_active
+
+
+def test_night_aware_offroad_brightness_uses_last_ambient_and_night_hours(display, backlight, monkeypatch):
+  from openpilot.selfdrive.ui import ui_state as module
+
+  state, device, _ = display
+  device._update_wakefulness()
+
+  # Night hours with no prior ambient reading -> BACKLIGHT_OFFROAD_NIGHT
+  state.started = state.ignition = False
+  monkeypatch.setattr(module, 'system_time_valid', lambda: True)
+  monkeypatch.setattr(module.datetime, 'datetime', SimpleNamespace(now=lambda: SimpleNamespace(hour=23)))
+  assert device._get_offroad_brightness() == module.BACKLIGHT_OFFROAD_NIGHT
+
+  # Daytime with no prior ambient reading -> BACKLIGHT_OFFROAD
+  monkeypatch.setattr(module.datetime, 'datetime', SimpleNamespace(now=lambda: SimpleNamespace(hour=13)))
+  assert device._get_offroad_brightness() == module.BACKLIGHT_OFFROAD
+
+  # After a night drive, offroad brightness stays dimmed from last ambient reading
+  state.started = state.ignition = True
+  state.light_sensor = 0.0
+  device._brightness_filter.x = module.BRIGHTNESS_MIN
+  device._update_brightness()
+  state.started = state.ignition = False
+  assert device._get_offroad_brightness() == module.BRIGHTNESS_MIN
+
+  # Explicit override always wins
+  device.set_offroad_brightness(80)
+  assert device._get_offroad_brightness() == 80

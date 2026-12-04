@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 
 DISPLAY_TIMEOUT = 60
+NIGHT_DISPLAY_TIMEOUT = 15
 
 
 @dataclass
@@ -10,6 +11,7 @@ class DisplayWakePolicy:
   ignition: bool = False
   started: bool = False
   enabled: bool = False
+  stopping: bool = False
   alert: tuple | None = None
   offroad_alerts: set[str] | None = None
   timed_out: bool = False
@@ -19,30 +21,40 @@ class DisplayWakePolicy:
 
   def update(self, now: float, timeout: int, *, ignition: bool, started: bool, enabled: bool | None,
              alert: tuple | None, touch: bool,
-             offroad_alerts: set[str] | None, pc: bool) -> tuple[bool, bool]:
-    reset = (touch or (started and alert is not None) or
-             ignition != self.ignition or started != self.started or self.deadline < 0)
+             offroad_alerts: set[str] | None, pc: bool,
+             dark: bool = False, stopping: bool = False) -> tuple[bool, bool]:
+    touch_reset = touch or ignition != self.ignition or started != self.started or self.deadline < 0
+    offroad_alert_reset = False
+    event_wake = False
+
     self.ignition = ignition
     self.started = started
 
     if started:
-      if alert != self.alert:
-        reset = True
+      if alert is not None or alert != self.alert:
+        event_wake = True
       self.alert = alert
       if enabled is not None:
-        if enabled != self.enabled:
-          reset = True
+        if enabled != self.enabled and not dark:
+          event_wake = True
         self.enabled = enabled
+      if stopping:
+        event_wake = True
+      self.stopping = stopping
     else:
       self.alert = None
       self.enabled = False
+      self.stopping = False
       if offroad_alerts is not None:
         if self.offroad_alerts is not None and offroad_alerts - self.offroad_alerts:
-          reset = True
+          offroad_alert_reset = True
         self.offroad_alerts = offroad_alerts
 
-    if reset:
+    if touch_reset or offroad_alert_reset:
       self.reset(now, timeout)
+    elif event_wake:
+      event_timeout = NIGHT_DISPLAY_TIMEOUT if (dark and started) else timeout
+      self.deadline = max(self.deadline, now + event_timeout)
 
     timed_out = now > self.deadline
     timeout_edge = timed_out and not self.timed_out

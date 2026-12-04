@@ -1,3 +1,4 @@
+import datetime
 import numpy as np
 import time
 import threading
@@ -9,9 +10,11 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
 from openpilot.common.realtime import drop_realtime
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.lib.prime_state import PrimeState
 from openpilot.selfdrive.ui.display_wake import DISPLAY_TIMEOUT, DisplayWakePolicy
 from openpilot.selfdrive.ui.lib.notifications import Notifications
+from openpilot.selfdrive.ui.onroad.lead_bar import get_planned_stop_distance, hysteresis
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.common.hardware import HARDWARE, PC
 from openpilot.common.hardware.usb import cable_connected, get_usb_state, is_chestnut_usb_id, usb_host_connected
@@ -20,8 +23,11 @@ from openpilot.selfdrive.selfdrived.alertmanager import OFFROAD_ALERTS
 
 BACKLIGHT_OFFROAD = 65 if HARDWARE.get_device_type() == "mici" else 50
 BACKLIGHT_MIN = 30  # the lowest backlight the display shows properly
-# auto brightness goes below the backlight's floor by dimming the UI, down to 40% black
-BRIGHTNESS_MIN = BACKLIGHT_MIN * 0.6 if HARDWARE.get_device_type() == "mici" else BACKLIGHT_MIN
+# auto brightness goes below the backlight's floor by dimming the UI (down to 40% black on mici, 60% black on C3X)
+BRIGHTNESS_MIN = BACKLIGHT_MIN * 0.6 if HARDWARE.get_device_type() == "mici" else BACKLIGHT_MIN * 0.4
+BACKLIGHT_OFFROAD_NIGHT = BACKLIGHT_MIN * 0.55
+NIGHT_LIGHT_ON = 12.0
+NIGHT_LIGHT_OFF = 22.0
 PARAM_UPDATE_TIME = 1 / 5.0
 OFFROAD_ALERT_POLL_INTERVAL = 1.0
 DISPLAY_FADE_DURATION = 2.0
@@ -62,6 +68,7 @@ class UIState:
         "radarState",
         "deviceState",
         "pandaStates",
+        "peripheralState",
         "carParams",
         "driverMonitoringState",
         "carState",
@@ -312,6 +319,11 @@ class Device:
     self._parked = False
 
     self._offroad_brightness: int = BACKLIGHT_OFFROAD
+    self._offroad_brightness_override: int | None = None
+    self._last_ambient_brightness: float | None = None
+    self._dark: bool = False
+    self._stop_wake_filter = FirstOrderFilter(0.0, 0.3, 1 / gui_app.target_fps)
+    self._stop_wake_active: bool = False
     self._last_brightness: int = 0
     self._brightness_filter = FirstOrderFilter(BACKLIGHT_OFFROAD, 10.00, 1 / gui_app.target_fps)
     self._brightness_thread: threading.Thread | None = None
@@ -365,11 +377,26 @@ class Device:
 
   def set_offroad_brightness(self, brightness: int | None):
     if brightness is None:
-      brightness = BACKLIGHT_OFFROAD
-    self._offroad_brightness = min(max(brightness, 0), 100)
+      self._offroad_brightness_override = None
+      self._offroad_brightness = BACKLIGHT_OFFROAD
+    else:
+      clamped = min(max(brightness, 0), 100)
+      self._offroad_brightness_override = clamped
+      self._offroad_brightness = clamped
+
+  def _get_offroad_brightness(self) -> float:
+    if self._offroad_brightness_override is not None:
+      return float(self._offroad_brightness_override)
+    if self._last_ambient_brightness is not None:
+      return min(float(BACKLIGHT_OFFROAD), max(float(BRIGHTNESS_MIN), self._last_ambient_brightness))
+    if system_time_valid():
+      hour = datetime.datetime.now().hour
+      if hour >= 20 or hour < 6:
+        return float(BACKLIGHT_OFFROAD_NIGHT)
+    return float(BACKLIGHT_OFFROAD)
 
   def _update_brightness(self):
-    clipped_brightness = self._offroad_brightness
+    clipped_brightness = self._get_offroad_brightness()
 
     if ui_state.started and ui_state.light_sensor >= 0:
       clipped_brightness = ui_state.light_sensor
@@ -381,6 +408,7 @@ class Device:
         clipped_brightness = ((clipped_brightness + 16.0) / 116.0) ** 3.0
 
       clipped_brightness = float(np.interp(clipped_brightness, [0, 1], [BRIGHTNESS_MIN, 100]))
+      self._last_ambient_brightness = clipped_brightness
 
     brightness = self._brightness_filter.update(clipped_brightness)
     if not PC:
@@ -394,6 +422,41 @@ class Device:
       self._brightness_target = brightness
       self._brightness_event.set()
       self._last_brightness = brightness
+
+  def _is_stopping_approach(self, enabled: bool | None) -> bool:
+    if not ui_state.started or enabled is not True or not getattr(ui_state, 'has_longitudinal_control', False):
+      self._stop_wake_filter.x = 0.0
+      self._stop_wake_active = False
+      return False
+
+    sm = ui_state.sm
+    v_ego = float(getattr(sm['carState'], 'vEgo', 0.0)) if sm.alive.get('carState', False) else 0.0
+    if v_ego <= 0.5:
+      self._stop_wake_filter.x = 0.0
+      self._stop_wake_active = False
+      return False
+
+    lp = None
+    if sm.alive.get('longitudinalPlan', False) and sm.recv_frame.get('longitudinalPlan', 0) > ui_state._started_frame:
+      lp = sm['longitudinalPlan']
+
+    raw_stopping = False
+    if sm.alive.get('modelV2', False) and sm.recv_frame.get('modelV2', 0) > ui_state._started_frame:
+      stop_d = get_planned_stop_distance(sm['modelV2'])
+      if stop_d is not None and 4.0 < stop_d < 65.0:
+        if lp is None or lp.aTarget < -0.25 or lp.shouldStop or lp.longitudinalPlanSource == log.LongitudinalPlan.LongitudinalPlanSource.e2e:
+          raw_stopping = True
+
+    if not raw_stopping and sm.valid.get('radarState', False) and sm['radarState'].leadOne.present:
+      lead = sm['radarState'].leadOne
+      d_rel = getattr(lead, 'dRel', 999.0)
+      v_rel = getattr(lead, 'vRel', 0.0)
+      if 0 < d_rel < 65.0 and (v_ego + v_rel) < 2.5 and lp is not None and lp.aTarget < -0.4:
+        raw_stopping = True
+
+    self._stop_wake_active = hysteresis(self._stop_wake_filter.update(1.0 if raw_stopping else 0.0),
+                                        self._stop_wake_active, 0.55, 0.2)
+    return self._stop_wake_active
 
   def _update_wakefulness(self):
     from openpilot.selfdrive.ui.onroad.alert_renderer import get_alert
@@ -430,11 +493,20 @@ class Device:
           self._offroad_alerts.add('UpdateAvailable')
         self._offroad_alert_poll_time = now
 
+    if ui_state.started and ui_state.light_sensor >= 0:
+      if ui_state.light_sensor <= NIGHT_LIGHT_ON:
+        self._dark = True
+      elif ui_state.light_sensor >= NIGHT_LIGHT_OFF:
+        self._dark = False
+    else:
+      self._dark = False
+
+    stopping = self._is_stopping_approach(enabled)
     awake, _ = self._wake_policy.update(
       now, DISPLAY_TIMEOUT, ignition=ui_state.ignition, started=ui_state.started,
       enabled=enabled, alert=alert,
       touch=touch, offroad_alerts=self._offroad_alerts if not ui_state.started else None,
-      pc=PC)
+      pc=PC, dark=self._dark and ui_state.started and ui_state.light_sensor >= 0, stopping=stopping)
     # Keep rendering and panel power on until the backlight fade finishes.
     self._set_awake(awake or now < self._wake_policy.deadline + DISPLAY_FADE_DURATION)
 

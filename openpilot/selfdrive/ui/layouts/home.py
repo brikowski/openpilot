@@ -3,8 +3,7 @@ import raylib_nb as rl
 from enum import IntEnum
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.widgets.offroad_alerts import UpdateAlert, OffroadAlert
-from openpilot.selfdrive.ui.widgets.prime import PrimeWidget
-from openpilot.selfdrive.ui.widgets.setup import SetupWidget
+from openpilot.selfdrive.ui.widgets.offroad_home import DeviceStatusCard, OffroadActionsCard
 from openpilot.selfdrive.ui.widgets.longitudinal_mode import LongitudinalModeButton
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, TextAlignment
@@ -17,6 +16,7 @@ HEAD_BUTTON_FONT_SIZE = 40
 CONTENT_MARGIN = 40
 SPACING = 25
 RIGHT_COLUMN_WIDTH = 750
+UPLOAD_STATUS_CLEARANCE = 145
 REFRESH_INTERVAL = 10.0
 
 
@@ -56,10 +56,16 @@ class HomeLayout(Widget):
     self._longitudinal_mode = self._child(LongitudinalModeButton())
     self._longitudinal_mode.set_rect(rl.Rectangle(0, 0, 280, HEADER_HEIGHT - 10))
 
-    self._prime_widget = PrimeWidget()
-    self._setup_widget = SetupWidget()
+    self._status_card = DeviceStatusCard()
+    self._actions_card = OffroadActionsCard()
 
     self._setup_callbacks()
+
+  def set_open_settings_callback(self, callback):
+    self._actions_card.set_open_settings_callback(callback)
+
+  def set_wifi_manager(self, wifi_manager):
+    self._status_card.set_wifi_manager(wifi_manager)
 
   def show_event(self):
     super().show_event()
@@ -109,11 +115,12 @@ class HomeLayout(Widget):
     )
 
     left_width = self.content_rect.width - RIGHT_COLUMN_WIDTH - SPACING
+    column_height = max(0, self.content_rect.height - UPLOAD_STATUS_CLEARANCE)
 
-    self.left_column_rect = rl.Rectangle(self.content_rect.x, self.content_rect.y, left_width, self.content_rect.height)
+    self.left_column_rect = rl.Rectangle(self.content_rect.x, self.content_rect.y, left_width, column_height)
 
     self.right_column_rect = rl.Rectangle(
-      self.content_rect.x + left_width + SPACING, self.content_rect.y, RIGHT_COLUMN_WIDTH, self.content_rect.height
+      self.content_rect.x + left_width + SPACING, self.content_rect.y, RIGHT_COLUMN_WIDTH, column_height
     )
 
     notif_x = self.header_rect.x
@@ -194,13 +201,14 @@ class HomeLayout(Widget):
     if self._notification_image is not None:
       rl.draw_texture_ex(gui_app.texture(self._notification_image), rl.Vector2(self.left_column_rect.x, self.left_column_rect.y), 0.0, 1.0, rl.WHITE)
     else:
-      self._prime_widget.render(self.left_column_rect)
+      self._status_card.render(self.left_column_rect)
 
   def _render_right_column(self):
-    self._setup_widget.render(self.right_column_rect)
+    self._actions_card.render(self.right_column_rect)
 
   def _refresh(self):
     self._version_text = self._get_version_text()
+    self._status_card.refresh()
     update_available = self.update_alert.refresh()
     alert_count = self.offroad_alert.refresh()
     alerts_present = alert_count > 0
