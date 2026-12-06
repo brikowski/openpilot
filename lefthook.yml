@@ -19,7 +19,7 @@ pre-commit:
     - name: departure alert tests
       run: .venv/bin/python -m pytest openpilot/selfdrive/controls/tests/test_departure_alerts.py -q
     - name: automatic update tests
-      run: .venv/bin/python -m pytest openpilot/system/manager/test/test_auto_update.py -q
+      run: .venv/bin/python -m pytest openpilot/system/manager/test/test_auto_update.py openpilot/system/tests/test_web_portal.py -q
 
 pre-push:
   jobs:

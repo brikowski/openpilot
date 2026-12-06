@@ -189,6 +189,9 @@ restarting the device. An offline or onroad device defers installation, not inde
 Verify installed root/child SHAs separately from process health and road behavior; a pushed commit
 or queued updater download is not installation. Keep rollback pairs reachable throughout.
 
+For C3X UI changes, assume zero on-road screen touching, do not duplicate Odyssey dash indicators
+(ECON, follow distance), and size off-road text (`>= 38px`) and on-road graphics for the small display.
+
 Task-specific procedures are also packaged as Antigravity workspace skills under `.agents/skills/`.
 
 The current exposure, decisions and exact rollback pair belong in Proton evidence, not this file.

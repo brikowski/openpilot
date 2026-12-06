@@ -17,6 +17,7 @@ case "$MODE" in
       opendbc_repo/opendbc/car/tests/test_lateral_limits.py \
       openpilot/common/tests/test_prefix.py \
       openpilot/system/manager/test/test_auto_update.py \
+      openpilot/system/tests/test_web_portal.py \
       openpilot/selfdrive/car/tests/test_cruise_speed.py \
       openpilot/selfdrive/controls/tests/test_controlsd.py \
       openpilot/selfdrive/controls/tests/test_longitudinal_planner.py \
