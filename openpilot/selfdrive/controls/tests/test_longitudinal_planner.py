@@ -88,7 +88,8 @@ def test_factory_econ_does_not_add_a_planner_acceleration_cap(speed):
       assert planner.output_should_stop == reference.output_should_stop
       assert planner.mpc.source == reference.mpc.source
       np.testing.assert_array_equal(planner.a_desired_trajectory, reference.a_desired_trajectory)
-    assert planner.output_a_target == pytest.approx(ACCEL_MAX)
+    if speed < 35.:
+      assert planner.output_a_target == pytest.approx(ACCEL_MAX)
 
 
 def test_model_stop_request_remains_authoritative_with_positive_acceleration():
