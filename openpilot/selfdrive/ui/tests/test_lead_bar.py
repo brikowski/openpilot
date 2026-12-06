@@ -39,7 +39,7 @@ def renderer(request, monkeypatch, tmp_path):
 
   def update():
     if request.param == 'c4':
-      widget._update_lead_bars(sm, True)
+      widget._update_lead_bars(sm)
     else:
       widget._update_leads(radar, x)
 
@@ -84,9 +84,9 @@ def test_lead_draw_uses_platform_coordinates(renderer, monkeypatch):
 
 @pytest.mark.parametrize('longitudinal,valid,visible', [(True, True, True), (False, True, False), (True, False, False)])
 def test_stock_lead_render_requires_longitudinal_control_and_radar(renderer, monkeypatch, longitudinal, valid, visible):
-  _, _, widget, sm, update = renderer
+  _, module, widget, sm, update = renderer
   update()
-  widget._longitudinal_control = longitudinal
+  monkeypatch.setattr(module.ui_state, 'has_longitudinal_control', longitudinal)
   widget._transform_dirty = False
   sm.valid['radarState'] = valid
   monkeypatch.setattr(widget, '_draw_lane_lines', lambda: None)
