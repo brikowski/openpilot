@@ -429,6 +429,7 @@ def test_home_layout_ad_free_status_actions_and_upload_clearance(monkeypatch, tm
   )
   monkeypatch.setattr(offroad_module, "ui_state", state)
   monkeypatch.setattr(offroad_module.gui_app, "font", lambda *args, **kwargs: rl.Font())
+  monkeypatch.setattr(offroad_module.gui_app, "texture", lambda *args, **kwargs: rl.Texture())
   dialogs = []
   monkeypatch.setattr(offroad_module.gui_app, "push_widget", dialogs.append)
   monkeypatch.setattr(offroad_module.gui_app, "pop_widget", lambda: None)
@@ -440,6 +441,7 @@ def test_home_layout_ad_free_status_actions_and_upload_clearance(monkeypatch, tm
                                                                                     render=lambda: None))
   monkeypatch.setattr(home_module.gui_app, "font", lambda *args, **kwargs: rl.Font())
 
+  params.put("Notifications", [{"id": "ad", "image": "/tmp/promo.png", "dismissed": False}], block=True)
   layout = home_module.HomeLayout()
   layout._status_card = offroad_module.DeviceStatusCard(repo_root=repo)
   wifi_manager = SimpleNamespace(is_tethering_active=lambda: False, connected_ssid="GarageWiFi",
@@ -457,7 +459,9 @@ def test_home_layout_ad_free_status_actions_and_upload_clearance(monkeypatch, tm
   monkeypatch.setattr(offroad_module.rl, "draw_rectangle_rounded", lambda *a: None)
   monkeypatch.setattr(offroad_module.rl, "draw_rectangle_rounded_lines_ex", lambda *a: None)
   monkeypatch.setattr(offroad_module.rl, "draw_line", lambda *a: None)
-  layout._status_card._render(layout.left_column_rect)
+  monkeypatch.setattr(home_module.gui_app, "texture", lambda *a, **kw: pytest.fail("promo notification image must not render"))
+  layout._render_left_column()
+  layout._actions_card._render(layout.right_column_rect)
 
   texts = [text for text, _ in labels_drawn]
   assert all(size >= 38 for _, size in labels_drawn)
@@ -470,6 +474,11 @@ def test_home_layout_ad_free_status_actions_and_upload_clearance(monkeypatch, tm
   assert "ody-op-test · 1234567" in texts
   assert "opendbc fedcba9" in texts
   assert "12.6V" in texts
+  assert "Wi-Fi Networks" in texts
+  assert "Driving Toggles" in texts
+  assert "Software" in texts
+  assert "Reboot" in texts
+  assert "Power Off" in texts
 
   # Warning / danger thresholds and hidden when unknown
   ps.voltage = 12000

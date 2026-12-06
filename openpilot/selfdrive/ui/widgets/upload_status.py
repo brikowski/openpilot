@@ -101,13 +101,14 @@ class UploadStatus(Widget):
     active = data['state'] in ('uploading', 'complete')
     fraction = data['completed'] / data['total'] if active and data['total'] else float(data['state'] == 'complete')
     color = rl.Color(86, 202, 145, 255) if data['state'] == 'complete' else rl.Color(91, 162, 255, 255)
-    width = min(960, rect.width - 64)
-    panel = rl.Rectangle(rect.x + (rect.width - width) / 2, rect.y + rect.height - 156, width, 124)
-    rl.draw_rectangle_rounded(panel, 0.15, 12, rl.Color(25, 30, 36, 245))
-    gui_label(rl.Rectangle(panel.x + 24, panel.y + 12, width - 48, 40), title, 34, font_weight=FontWeight.MEDIUM)
-    gui_label(rl.Rectangle(panel.x + 24, panel.y + 53, width - 48, 30), detail, 25,
-              color=rl.Color(185, 195, 207, 255), alignment=TextAlignment.LEFT)
-    bar = rl.Rectangle(panel.x + 24, panel.y + 99, width - 48, 9)
+    width = min(1320, rect.width - 80)
+    panel = rl.Rectangle(rect.x + (rect.width - width) / 2, rect.y + rect.height - 156, width, 132)
+    rl.draw_rectangle_rounded(panel, 0.28, 12, rl.Color(30, 33, 39, 248))
+    rl.draw_rectangle_rounded_lines_ex(panel, 0.28, 12, 2, rl.Color(255, 255, 255, 28))
+    gui_label(rl.Rectangle(panel.x + 28, panel.y + 12, width - 56, 46), title, 42, font_weight=FontWeight.MEDIUM, elide_right=True)
+    gui_label(rl.Rectangle(panel.x + 28, panel.y + 60, width - 56, 42), detail, 38,
+              color=rl.Color(195, 205, 218, 255), alignment=TextAlignment.LEFT, elide_right=True)
+    bar = rl.Rectangle(panel.x + 28, panel.y + 112, width - 56, 10)
     rl.draw_rectangle_rounded(bar, 1, 8, rl.Color(66, 75, 86, 255))
     if fraction > 0:
       rl.draw_rectangle_rounded(rl.Rectangle(bar.x, bar.y, bar.width * fraction, bar.height), 1, 8, color)

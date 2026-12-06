@@ -28,6 +28,7 @@ def indicator(monkeypatch, tmp_path):
   labels, bars = [], []
   monkeypatch.setattr(module, 'gui_label', lambda rect, text, *a, **kw: labels.append(text))
   monkeypatch.setattr(module.rl, 'draw_rectangle_rounded', lambda rect, *a: bars.append(rect))
+  monkeypatch.setattr(module.rl, 'draw_rectangle_rounded_lines_ex', lambda *a: None)
   path = tmp_path / 'status.json'
   write_status(path)
   widget = module.UploadStatus(path)
@@ -158,6 +159,7 @@ def test_upload_start_progress_and_completion_do_not_extend_idle_timeouts(displa
   monkeypatch.setattr(upload_status, 'time', SimpleNamespace(monotonic=lambda: now[0], time=lambda: 1800000000. + now[0]))
   monkeypatch.setattr(upload_status, 'gui_label', lambda *a, **kw: None)
   monkeypatch.setattr(upload_status.rl, 'draw_rectangle_rounded', lambda *a: None)
+  monkeypatch.setattr(upload_status.rl, 'draw_rectangle_rounded_lines_ex', lambda *a: None)
   path = tmp_path / 'status.json'
   widget = upload_status.UploadStatus(path)
   for timestamp, status in [(0, 'checking'), (9, 'uploading'), (10, 'uploading'), (30, 'complete'), (59, 'uploading'),
@@ -212,3 +214,10 @@ def test_complete_counts_with_pending_bytes_cannot_claim_completion(indicator):
   write_status(indicator.path, 'complete', completed=4, pending_bytes=1024)
   render(indicator)
   assert not indicator.labels
+
+
+def test_upload_status_meets_c3x_minimum_font_size(indicator, monkeypatch):
+  sizes = []
+  monkeypatch.setattr(indicator.module, 'gui_label', lambda rect, text, font_size=0, *a, **kw: sizes.append(font_size))
+  indicator.widget._render(rl.Rectangle(300, 0, 1860, 1080))
+  assert sizes and all(size >= 38 for size in sizes)

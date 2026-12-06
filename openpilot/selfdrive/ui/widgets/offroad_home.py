@@ -15,20 +15,38 @@ from openpilot.system.ui.lib.application import FontWeight, TextAlignment, gui_a
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.wifi_manager import normalize_ssid
 from openpilot.system.ui.widgets import DialogResult, Widget
-from openpilot.system.ui.widgets.button import Button, ButtonStyle
 from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog, alert_dialog
 from openpilot.system.ui.widgets.label import gui_label
 
 ThermalStatus = log.DeviceState.ThermalStatus
 
-CARD_BG_COLOR = rl.Color(41, 41, 41, 255)
-CARD_BORDER_COLOR = rl.Color(255, 255, 255, 30)
+CARD_BG_COLOR = rl.Color(30, 33, 39, 255)
+CARD_BORDER_COLOR = rl.Color(255, 255, 255, 28)
 ROW_DIVIDER_COLOR = rl.Color(255, 255, 255, 26)
 LABEL_MUTED_COLOR = rl.Color(175, 185, 195, 255)
 SUBLINE_LIGHT_COLOR = rl.Color(215, 222, 230, 255)
 GOOD_COLOR = rl.Color(128, 216, 166, 255)
 WARNING_COLOR = rl.Color(218, 202, 37, 255)
 DANGER_COLOR = rl.Color(226, 44, 44, 255)
+
+TILE_PRIMARY_BG = rl.Color(52, 82, 208, 255)
+TILE_PRIMARY_PRESSED = rl.Color(42, 68, 180, 255)
+TILE_PRIMARY_BORDER = rl.Color(120, 150, 255, 95)
+
+TILE_SLATE_BG = rl.Color(46, 51, 60, 255)
+TILE_SLATE_PRESSED = rl.Color(62, 69, 82, 255)
+TILE_SLATE_BORDER = rl.Color(255, 255, 255, 26)
+
+TILE_DANGER_BG = rl.Color(168, 44, 50, 255)
+TILE_DANGER_PRESSED = rl.Color(196, 52, 58, 255)
+TILE_DANGER_BORDER = rl.Color(255, 115, 120, 80)
+
+
+def _roundness(rect: rl.Rectangle, radius: float) -> float:
+  half_min = min(rect.width, rect.height) / 2.0
+  if half_min <= 0:
+    return 0.0
+  return min(1.0, radius / half_min)
 
 
 def read_git_short_sha(repo_path: Path) -> str:
@@ -219,8 +237,9 @@ class DeviceStatusCard(Widget):
     ]
 
   def _render(self, rect: rl.Rectangle):
-    rl.draw_rectangle_rounded(rect, 0.04, 16, CARD_BG_COLOR)
-    rl.draw_rectangle_rounded_lines_ex(rect, 0.04, 16, 2, CARD_BORDER_COLOR)
+    card_roundness = _roundness(rect, 28)
+    rl.draw_rectangle_rounded(rect, card_roundness, 16, CARD_BG_COLOR)
+    rl.draw_rectangle_rounded_lines_ex(rect, card_roundness, 16, 2, CARD_BORDER_COLOR)
 
     pad_x = 40
     pad_y = 30
@@ -233,16 +252,18 @@ class DeviceStatusCard(Widget):
       pill_w = 190
       pill_h = 62
       pill_rect = rl.Rectangle(rect.x + rect.width - pad_x - pill_w, rect.y + pad_y, pill_w, pill_h)
-      rl.draw_rectangle_rounded(pill_rect, 0.35, 10, rl.Color(28, 32, 38, 255))
-      rl.draw_rectangle_rounded_lines_ex(pill_rect, 0.35, 10, 2, voltage_color)
+      pill_roundness = _roundness(pill_rect, 20)
+      rl.draw_rectangle_rounded(pill_rect, pill_roundness, 12, rl.Color(22, 25, 30, 255))
+      rl.draw_rectangle_rounded_lines_ex(pill_rect, pill_roundness, 12, 2, voltage_color)
       gui_label(pill_rect, voltage_text, 46, voltage_color, font_weight=FontWeight.BOLD, alignment=TextAlignment.CENTER)
       title_w = max(0.0, content_w - pill_w - 20)
     gui_label(rl.Rectangle(rect.x + pad_x, rect.y + pad_y, title_w, 64), title, 56,
               rl.WHITE, font_weight=FontWeight.BOLD, elide_right=True)
 
     rows = self._get_rows()
-    rows_top = rect.y + pad_y + 78
-    rows_height = max(0.0, rect.height - (pad_y * 2 + 78))
+    rows_top = rect.y + pad_y + 82
+    rl.draw_line(int(rect.x + pad_x), int(rows_top), int(rect.x + rect.width - pad_x), int(rows_top), ROW_DIVIDER_COLOR)
+    rows_height = max(0.0, rect.height - (pad_y * 2 + 82))
     row_h = rows_height / max(1, len(rows))
     label_w = min(260.0, content_w * 0.32)
     value_x = rect.x + pad_x + label_w + 16
@@ -269,30 +290,138 @@ class DeviceStatusCard(Widget):
                   primary_color, font_weight=FontWeight.MEDIUM, alignment=TextAlignment.RIGHT, elide_right=True)
 
 
+class ActionTileButton(Widget):
+  """Rounded automotive action tile with optional leading icon and trailing chevron."""
+
+  def __init__(
+    self,
+    text: str | Callable[[], str],
+    click_callback: Callable[[], None] | None,
+    *,
+    font_size: int = 48,
+    bg_color: rl.Color = TILE_SLATE_BG,
+    pressed_color: rl.Color = TILE_SLATE_PRESSED,
+    border_color: rl.Color = TILE_SLATE_BORDER,
+    icon_path: str | None = None,
+    show_chevron: bool = False,
+  ):
+    super().__init__()
+    self._text = text
+    self.set_click_callback(click_callback)
+    self._font_size = font_size
+    self._bg_color = bg_color
+    self._pressed_color = pressed_color
+    self._border_color = border_color
+    self._icon = gui_app.texture(icon_path, 48, 48) if icon_path else None
+    self._chevron = gui_app.texture("icons/chevron_right.png", 32, 32) if show_chevron else None
+    self._show_chevron = show_chevron
+
+  def set_palette(self, bg_color: rl.Color, pressed_color: rl.Color, border_color: rl.Color) -> None:
+    self._bg_color = bg_color
+    self._pressed_color = pressed_color
+    self._border_color = border_color
+
+  def _handle_mouse_release(self, mouse_pos):
+    if self.enabled and self._click_callback is not None:
+      self._click_callback()
+
+  def _render(self, rect: rl.Rectangle):
+    roundness = _roundness(rect, 24)
+    if not self.enabled:
+      fill = rl.Color(self._bg_color.r, self._bg_color.g, self._bg_color.b, 120)
+      border = rl.Color(self._border_color.r, self._border_color.g, self._border_color.b, 40)
+      text_color = rl.Color(255, 255, 255, 110)
+    else:
+      fill = self._pressed_color if self.is_pressed else self._bg_color
+      border = self._border_color
+      text_color = rl.WHITE
+
+    rl.draw_rectangle_rounded(rect, roundness, 12, fill)
+    rl.draw_rectangle_rounded_lines_ex(rect, roundness, 12, 2, border)
+
+    label_text = self._text() if callable(self._text) else self._text
+    if self._icon is not None or self._show_chevron:
+      x = rect.x + 32
+      right_x = rect.x + rect.width - 32
+      if self._icon is not None and self._icon.width > 0:
+        icon_y = rect.y + (rect.height - self._icon.height) / 2
+        rl.draw_texture_ex(self._icon, rl.Vector2(x, icon_y), 0.0, 1.0, text_color)
+        x += self._icon.width + 24
+      if self._chevron is not None and self._chevron.width > 0:
+        chev_x = right_x - self._chevron.width
+        chev_y = rect.y + (rect.height - self._chevron.height) / 2
+        chev_color = rl.Color(255, 255, 255, 170) if self.enabled else text_color
+        rl.draw_texture_ex(self._chevron, rl.Vector2(chev_x, chev_y), 0.0, 1.0, chev_color)
+        right_x = chev_x - 16
+      gui_label(rl.Rectangle(x, rect.y, max(0.0, right_x - x), rect.height), label_text, self._font_size,
+                text_color, font_weight=FontWeight.MEDIUM, alignment=TextAlignment.LEFT, elide_right=True)
+    else:
+      gui_label(rect, label_text, self._font_size, text_color, font_weight=FontWeight.MEDIUM,
+                alignment=TextAlignment.CENTER, elide_right=True)
+
+
 class OffroadActionsCard(Widget):
   """Quick-access off-road actions replacing the Firehose promo."""
 
   def __init__(self):
     super().__init__()
     self._open_settings_callback: Callable[[PanelType], None] | None = None
-    self._wifi_btn = self._child(Button(lambda: tr("Wi-Fi Networks"),
-                                        lambda: self._open_panel(PanelType.NETWORK),
-                                        font_size=54, button_style=ButtonStyle.PRIMARY))
-    self._toggles_btn = self._child(Button(lambda: tr("Driving Toggles"),
-                                           lambda: self._open_panel(PanelType.TOGGLES),
-                                           font_size=54, button_style=ButtonStyle.NORMAL))
-    self._software_btn = self._child(Button(self._software_label,
-                                            lambda: self._open_panel(PanelType.SOFTWARE),
-                                            font_size=54, button_style=ButtonStyle.NORMAL))
-    self._pair_btn = self._child(Button(lambda: tr("Pair Device"),
-                                        self._show_pairing,
-                                        font_size=54, button_style=ButtonStyle.NORMAL))
-    self._reboot_btn = self._child(Button(lambda: tr("Reboot"),
-                                          self._reboot_prompt,
-                                          font_size=50, button_style=ButtonStyle.NORMAL))
-    self._power_off_btn = self._child(Button(lambda: tr("Power Off"),
-                                             self._power_off_prompt,
-                                             font_size=50, button_style=ButtonStyle.DANGER))
+    self._wifi_btn = self._child(ActionTileButton(
+      lambda: tr("Wi-Fi Networks"),
+      lambda: self._open_panel(PanelType.NETWORK),
+      font_size=48,
+      bg_color=TILE_PRIMARY_BG,
+      pressed_color=TILE_PRIMARY_PRESSED,
+      border_color=TILE_PRIMARY_BORDER,
+      icon_path="icons/wifi_strength_full.png",
+      show_chevron=True,
+    ))
+    self._toggles_btn = self._child(ActionTileButton(
+      lambda: tr("Driving Toggles"),
+      lambda: self._open_panel(PanelType.TOGGLES),
+      font_size=48,
+      bg_color=TILE_SLATE_BG,
+      pressed_color=TILE_SLATE_PRESSED,
+      border_color=TILE_SLATE_BORDER,
+      icon_path="icons/settings.png",
+      show_chevron=True,
+    ))
+    self._software_btn = self._child(ActionTileButton(
+      self._software_label,
+      lambda: self._open_panel(PanelType.SOFTWARE),
+      font_size=48,
+      bg_color=TILE_SLATE_BG,
+      pressed_color=TILE_SLATE_PRESSED,
+      border_color=TILE_SLATE_BORDER,
+      icon_path="icons/circled_check.png",
+      show_chevron=True,
+    ))
+    self._pair_btn = self._child(ActionTileButton(
+      lambda: tr("Pair Device"),
+      self._show_pairing,
+      font_size=48,
+      bg_color=TILE_SLATE_BG,
+      pressed_color=TILE_SLATE_PRESSED,
+      border_color=TILE_SLATE_BORDER,
+      icon_path="icons/link.png",
+      show_chevron=True,
+    ))
+    self._reboot_btn = self._child(ActionTileButton(
+      lambda: tr("Reboot"),
+      self._reboot_prompt,
+      font_size=46,
+      bg_color=TILE_SLATE_BG,
+      pressed_color=TILE_SLATE_PRESSED,
+      border_color=TILE_SLATE_BORDER,
+    ))
+    self._power_off_btn = self._child(ActionTileButton(
+      lambda: tr("Power Off"),
+      self._power_off_prompt,
+      font_size=46,
+      bg_color=TILE_DANGER_BG,
+      pressed_color=TILE_DANGER_PRESSED,
+      border_color=TILE_DANGER_BORDER,
+    ))
 
     self._pair_btn.set_visible(lambda: not ui_state.prime_state.is_paired())
     self._reboot_btn.set_enabled(ui_state.is_offroad)
@@ -341,19 +470,33 @@ class OffroadActionsCard(Widget):
     gui_app.push_widget(ConfirmDialog(tr("Are you sure you want to power off?"), tr("Power Off"), callback=perform_power_off))
 
   def _render(self, rect: rl.Rectangle):
-    spacing = 24
+    card_roundness = _roundness(rect, 28)
+    rl.draw_rectangle_rounded(rect, card_roundness, 16, CARD_BG_COLOR)
+    rl.draw_rectangle_rounded_lines_ex(rect, card_roundness, 16, 2, CARD_BORDER_COLOR)
+
+    if ui_state.params.get_bool("UpdateAvailable"):
+      self._software_btn.set_palette(TILE_PRIMARY_BG, TILE_PRIMARY_PRESSED, TILE_PRIMARY_BORDER)
+    else:
+      self._software_btn.set_palette(TILE_SLATE_BG, TILE_SLATE_PRESSED, TILE_SLATE_BORDER)
+
+    pad = 28
+    spacing = 20
+    inner_x = rect.x + pad
+    inner_w = max(0.0, rect.width - pad * 2)
+    inner_h = max(0.0, rect.height - pad * 2)
+
     primary_buttons = [self._wifi_btn, self._toggles_btn, self._software_btn]
     if self._pair_btn.is_visible:
       primary_buttons.append(self._pair_btn)
 
     row_count = len(primary_buttons) + 1
-    btn_height = max(90.0, (rect.height - spacing * (row_count - 1)) / row_count)
+    btn_height = max(84.0, (inner_h - spacing * (row_count - 1)) / row_count)
 
-    y = rect.y
+    y = rect.y + pad
     for btn in primary_buttons:
-      btn.render(rl.Rectangle(rect.x, y, rect.width, btn_height))
+      btn.render(rl.Rectangle(inner_x, y, inner_w, btn_height))
       y += btn_height + spacing
 
-    half_w = (rect.width - spacing) / 2
-    self._reboot_btn.render(rl.Rectangle(rect.x, y, half_w, btn_height))
-    self._power_off_btn.render(rl.Rectangle(rect.x + half_w + spacing, y, half_w, btn_height))
+    half_w = (inner_w - spacing) / 2
+    self._reboot_btn.render(rl.Rectangle(inner_x, y, half_w, btn_height))
+    self._power_off_btn.render(rl.Rectangle(inner_x + half_w + spacing, y, half_w, btn_height))
