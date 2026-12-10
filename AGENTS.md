@@ -171,11 +171,11 @@ On this Bosch Odyssey, `openpilotLongitudinalControl` disables the radar ECU thr
 tester-present keeps it disabled. Honda CMBS, including stock AEB and FCW, is unavailable.
 Panda AEB-forwarding flags or rejection of OpenPilot AEB bits do not restore it.
 
-The current steering trial uses `[0, 3840]`, `latAccelFactor 1.05`, `friction 0.12`,
+The current steering comparison baseline uses `[0, 2560]`, `latAccelFactor 0.70`, `friction 0.18`,
 `maxLateralAccel 0.9`, `steerActuatorDelay 0.15` and the ordinary `7680` counts/s limiter in both
-stock ACC and Alpha Long (seed in the active 3840 normalization).
-These are a supervised configuration, not a proven physical optimum. Factory 3840 requests occur with idle reported
-braking; do not gate this range on braking. Preserve stock physical learner coordinates/buckets,
+stock ACC and Alpha Long (physical equivalent of the prior `3840` / `1.05` / `0.12` trial).
+These are a supervised comparison baseline, not a proven physical optimum. Factory 3840 requests occur with idle reported
+braking; do not gate a 3840 range on braking. Preserve stock physical learner coordinates/buckets,
 active output normalization (zero when inactive) and cache compatibility; never restore an
 incompatible or unassociated torque-configuration/steering-route cache. Details live in the car-port guide.
 

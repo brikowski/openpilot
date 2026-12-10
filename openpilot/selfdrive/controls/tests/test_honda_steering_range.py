@@ -18,22 +18,22 @@ from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 def test_count_gain_below_stock_cap_and_added_headroom(speed, direction, econ, alpha_long):
   """Exercise the controller-to-wire path with identical physical state and requests."""
   candidate = CarInterface.get_params(CAR.HONDA_ODYSSEY_5G_MMR, gen_empty_fingerprint(), [], alpha_long, False, False)
-  assert candidate.lateralTuning.torque.latAccelFactor == pytest.approx(1.05)
-  assert candidate.lateralTuning.torque.friction == pytest.approx(.12)
+  assert candidate.lateralTuning.torque.latAccelFactor == pytest.approx(0.7)
+  assert candidate.lateralTuning.torque.friction == pytest.approx(.18)
   assert candidate.maxLateralAccel == pytest.approx(.9)
-  narrow_range = candidate.as_reader().as_builder()
-  narrow_range.lateralTuning.torque.latAccelFactor = 1.05 / 1.5
-  narrow_range.lateralTuning.torque.friction = .12 * 1.5
+  expanded_range = candidate.as_reader().as_builder()
+  expanded_range.lateralTuning.torque.latAccelFactor = 0.7 * 1.5
+  expanded_range.lateralTuning.torque.friction = .18 / 1.5
   arms = []
-  for cp in (narrow_range, candidate):
+  for cp in (candidate, expanded_range):
     ci = CarInterface(cp)
     wire = CarController({Bus.pt: DBC[cp.carFingerprint][Bus.pt]}, cp)
     state = CarState(cp)
     state.update(state.get_can_parsers(cp))
     state.out = structs.CarState(vEgo=speed, canValid=True, ecoModeValid=True, ecoMode=econ)
     arms.append((LatControlTorque(cp.as_reader(), ci, DT_CTRL), VehicleModel(cp), wire, state))
-  arms[0][2].params.STEER_MAX = 2560
-  arms[0][2].params.STEER_DELTA_UP = arms[0][2].params.STEER_DELTA_DOWN = 3
+  arms[1][2].params.STEER_MAX = 3840
+  arms[1][2].params.STEER_DELTA_UP = arms[1][2].params.STEER_DELTA_DOWN = 2
   vp = log.VehicleParameters(roll=0., angleOffsetDeg=.1)
   trace = []
   for frame, demand in enumerate(np.r_[.15 + .01 * np.sin(np.arange(300) / 30), np.full(150, 2.)]):

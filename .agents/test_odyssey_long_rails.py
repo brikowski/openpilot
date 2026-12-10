@@ -611,13 +611,22 @@ class TestOdysseyLongRails(unittest.TestCase):
       assert brake_request == 0, "BRAKE_REQUEST remained latched against a positive start request"
 
   def test_odyssey_expands_range_without_changing_count_gain_or_slew(self):
-    """The Odyssey adds headroom with calibrated active-range seed parameters and count slew."""
+    """The Odyssey uses stock 2560 range with physical-equivalent seed parameters and count slew."""
     CP = _car_params()
     params = CarControllerParams(CP)
-    self.assertEqual(params.STEER_MAX, 3840)
+    self.assertEqual(params.STEER_MAX, 2560)
     self.assertEqual(params.STEER_DELTA_UP * params.STEER_MAX, 7680)
     self.assertEqual(params.STEER_DELTA_DOWN * params.STEER_MAX, 7680)
-    self.assertAlmostEqual(CP.lateralTuning.torque.latAccelFactor, 1.05, places=6)
-    self.assertAlmostEqual(CP.lateralTuning.torque.friction, .12, places=6)
+    self.assertAlmostEqual(CP.lateralTuning.torque.latAccelFactor, 0.7, places=6)
+    self.assertAlmostEqual(CP.lateralTuning.torque.friction, .18, places=6)
     self.assertAlmostEqual(CP.maxLateralAccel, .9, places=6)
     self.assertAlmostEqual(CP.steerActuatorDelay, 0.15)
+
+  def test_launch_shortfall_feedback_uses_bosch_gas_max_within_safety_rails(self):
+    """Launch shortfall drives GAS_COMMAND above 1600 up to BOSCH_GAS_MAX (2000) without safety rejects."""
+    accels = np.full(150, 2.0)
+    rejects, seen = _run(True, accels, pitch=0.0, vego=2.5, aegos=1.1, target_gear=1)
+    assert not rejects
+    gases = [gas for _, gas, brake_request in seen if brake_request == 0]
+    assert max(gases) > 1600
+    assert max(gases) <= GAS_MAX

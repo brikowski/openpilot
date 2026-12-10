@@ -40,8 +40,10 @@ active safety rails.
     remains below 5 m/s.
   - **Road speed (5–35 m/s):** fallback brake entry is `-0.30` m/s². Above Honda's raw `-0.20` m/s²
     split, ordinary active-gas continuity continues using the stock `BOSCH_GAS_LOOKUP_V = [0, 1600]`
-    map (instance-scoped on Odyssey) without adding a gasfactor, windfactor, low-speed PID,
-    negative gas bridge, low-speed gas trim, uphill gas cap, or onset shaper.
+    feedforward map (instance-scoped on Odyssey), while `OdysseyGasResponse` closed-loop feedback
+    headroom and output clip use Honda Bosch safety's `BOSCH_GAS_MAX = 2000` ceiling, without adding
+    a gasfactor, windfactor, low-speed PID, negative gas bridge, low-speed gas trim, uphill gas cap,
+    or onset shaper.
 - **Response-qualified gas entry and continuity:**
   - From settled coast or a held, physically inactive brake domain (new brake selection settles over
     the existing response-delay interval before inactive feedback qualifies), both the same-gear
@@ -117,7 +119,7 @@ active safety rails.
   - On accepted factory ECON mode switches, `reset_for_mode_change` clears gas-response history
     while slewing smoothly from the previously issued non-paused wire correction via
     `slewing_from_previous_mode`, preventing cross-mode bias without step discontinuities.
-  - Output uses calibrated headroom in both directions (including during high-demand launches);
+  - Output uses calibrated headroom up to `BOSCH_GAS_MAX = 2000` (including during high-demand launches);
     warmup reconstructs the integral offset after accounting for current proportional reduction.
 
 ### Passive coast learning and downhill release
@@ -147,12 +149,12 @@ active safety rails.
 
 ### Fixed steering trial
 
-- Uses `3840` steering counts, seed `latAccelFactor 1.05`, `friction 0.12`, `maxLateralAccel 0.9`,
-  `steerActuatorDelay 0.15`, and the ordinary `7680` CAN counts/s limiter in both stock ACC and
-  Alpha Long (`carOutput` reports emitted counts normalized by the active range; inactive output is
-  zero).
+- Uses stock `2560` steering counts, seed `latAccelFactor 0.70`, `friction 0.18`, `maxLateralAccel 0.9`,
+  `steerActuatorDelay 0.15`, and the ordinary `7680` CAN counts/s limiter (`STEER_DELTA = 3`) in both
+  stock ACC and Alpha Long for controlled same-road `2560` vs `3840` comparison (`carOutput` reports
+  emitted counts normalized by the active range; inactive output is zero).
 - The torque learner retains its stock physical sample range and fit metric, publishing points and
-  fitted parameters in the active `3840` normalization. Its Odyssey cache version rejects prior
+  fitted parameters in the active normalization. Its Odyssey cache version rejects incompatible prior
   fits; cache identity includes the seed configuration and Honda's steering route so incompatible
   or unassociated caches are discarded.
 
