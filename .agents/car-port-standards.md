@@ -68,7 +68,13 @@ active safety rails.
     the negative request (and current overdeceleration exists). Starting a brake release from
     settled brake history with a held/easing request and both current and filtered excess
     deceleration allows half of the response margin on the coast forecast; settled same-gear
-    handoffs retain the full margin as hysteresis against forecast drift and measured shortfall.
+    handoffs retain the full margin as hysteresis against forecast drift and measured shortfall,
+    and retain the filtered brake-response error (`odyssey_brake_response_error`) during post-brake
+    coast so a transient single-frame release rebound does not immediately re-enter braking while
+    filtered deceleration still exceeds the request and the coast forecast remains within margin
+    (stronger requests, sustained shortfall once filtered error drops `<= 0`, gear changes, pedal
+    presses, invalid/stale CAN, and accepted mode changes still restore braking or clear the
+    filter immediately).
   - At 5–35 m/s in PID control with qualified CAN and pose, an active brake remains available
     through zero and positive net-acceleration requests below the learned coast acceleration and
     releases when the request reaches that forecast (preserving raw `ACCEL_COMMAND`). A settled hold
