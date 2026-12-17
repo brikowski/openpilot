@@ -611,14 +611,14 @@ class TestOdysseyLongRails(unittest.TestCase):
       assert brake_request == 0, "BRAKE_REQUEST remained latched against a positive start request"
 
   def test_odyssey_expands_range_without_changing_count_gain_or_slew(self):
-    """The Odyssey uses stock 2560 range with physical-equivalent seed parameters and count slew."""
+    """The Odyssey restores 3840 range with physical-equivalent seed parameters and count slew."""
     CP = _car_params()
     params = CarControllerParams(CP)
-    self.assertEqual(params.STEER_MAX, 2560)
+    self.assertEqual(params.STEER_MAX, 3840)
     self.assertEqual(params.STEER_DELTA_UP * params.STEER_MAX, 7680)
     self.assertEqual(params.STEER_DELTA_DOWN * params.STEER_MAX, 7680)
-    self.assertAlmostEqual(CP.lateralTuning.torque.latAccelFactor, 0.7, places=6)
-    self.assertAlmostEqual(CP.lateralTuning.torque.friction, .18, places=6)
+    self.assertAlmostEqual(CP.lateralTuning.torque.latAccelFactor, 1.05, places=6)
+    self.assertAlmostEqual(CP.lateralTuning.torque.friction, .12, places=6)
     self.assertAlmostEqual(CP.maxLateralAccel, .9, places=6)
     self.assertAlmostEqual(CP.steerActuatorDelay, 0.15)
 

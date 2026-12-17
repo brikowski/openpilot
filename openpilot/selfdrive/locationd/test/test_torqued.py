@@ -1,5 +1,3 @@
-from unittest.mock import patch
-
 import numpy as np
 
 from opendbc.car import gen_empty_fingerprint
@@ -16,14 +14,11 @@ from openpilot.selfdrive.locationd.torqued import TorqueEstimator
 class TestTorqued(OpenpilotTestCase):
   def test_expanded_range_preserves_physical_learning_samples_and_fit(self):
     current = HondaInterface.get_params(CAR.HONDA_ODYSSEY_5G_MMR, gen_empty_fingerprint(), [], True, False, False)
-    expanded = current.as_reader().as_builder()
-    expanded.lateralTuning.torque.latAccelFactor = 1.05
-    expanded.lateralTuning.torque.friction = .12
-    baseline = TorqueEstimator(current)
-    expanded_params = HondaControllerParams(current)
-    expanded_params.STEER_MAX = 3840
-    with patch('openpilot.selfdrive.locationd.torqued.HondaControllerParams', return_value=expanded_params):
-      candidate = TorqueEstimator(expanded)
+    stock = current.as_reader().as_builder()
+    stock.carFingerprint = 'mock'
+    stock.lateralTuning.torque.latAccelFactor = .9
+    stock.lateralTuning.torque.friction = .2
+    baseline, candidate = (TorqueEstimator(cp) for cp in (stock, current))
     assert baseline.torque_scale == 1.0
     assert candidate.torque_scale == 1.5
     rng = np.random.default_rng(42)
@@ -128,15 +123,15 @@ class TestTorqued(OpenpilotTestCase):
   def test_odyssey_seed_unclips_range_and_discards_prior_scaled_seed_cache(self):
     current = HondaInterface.get_params(CAR.HONDA_ODYSSEY_5G_MMR, gen_empty_fingerprint(), [], True, False, False)
     previous = current.as_reader().as_builder()
-    previous.lateralTuning.torque.latAccelFactor = 1.05
-    previous.lateralTuning.torque.friction = .12
+    previous.lateralTuning.torque.latAccelFactor = 0.7
+    previous.lateralTuning.torque.friction = .18
     self.cache_params(previous)
 
     estimator = TorqueEstimator(current)
-    self.assertAlmostEqual(estimator.min_lataccel_factor, .49, places=6)
-    self.assertAlmostEqual(estimator.max_lataccel_factor, .91, places=6)
-    self.assertAlmostEqual(estimator.min_friction, .09, places=6)
-    self.assertAlmostEqual(estimator.max_friction, .27, places=6)
+    self.assertAlmostEqual(estimator.min_lataccel_factor, .735, places=6)
+    self.assertAlmostEqual(estimator.max_lataccel_factor, 1.365, places=6)
+    self.assertAlmostEqual(estimator.min_friction, .06, places=6)
+    self.assertAlmostEqual(estimator.max_friction, .18, places=6)
     assert len(estimator.filtered_points) == 0
     assert estimator.filtered_params['latAccelFactor'].x == current.lateralTuning.torque.latAccelFactor
     assert estimator.filtered_params['frictionCoefficient'].x == current.lateralTuning.torque.friction

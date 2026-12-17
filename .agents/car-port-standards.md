@@ -149,10 +149,11 @@ active safety rails.
 
 ### Fixed steering trial
 
-- Uses stock `2560` steering counts, seed `latAccelFactor 0.70`, `friction 0.18`, `maxLateralAccel 0.9`,
-  `steerActuatorDelay 0.15`, and the ordinary `7680` CAN counts/s limiter (`STEER_DELTA = 3`) in both
-  stock ACC and Alpha Long for controlled same-road `2560` vs `3840` comparison (`carOutput` reports
-  emitted counts normalized by the active range; inactive output is zero).
+- Uses `3840` steering counts, seed `latAccelFactor 1.05`, `friction 0.12`, `maxLateralAccel 0.9`,
+  `steerActuatorDelay 0.15`, and the ordinary `7680` CAN counts/s limiter (`STEER_DELTA = 2`) in both
+  stock ACC and Alpha Long (restored after controlled same-road `2560` vs `3840` comparison while
+  preserving `BOSCH_GAS_MAX = 2000`; `carOutput` reports emitted counts normalized by the active range;
+  inactive output is zero).
 - The torque learner retains its stock physical sample range and fit metric, publishing points and
   fitted parameters in the active normalization. Its Odyssey cache version rejects incompatible prior
   fits; cache identity includes the seed configuration and Honda's steering route so incompatible
