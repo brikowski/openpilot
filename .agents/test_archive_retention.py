@@ -270,3 +270,46 @@ def test_saved_preview_is_counted_without_invalidating_its_own_review(archive):
   plan = retention.preview(root, ledger, policy, NOW, evidence=evidence)
   (evidence / 'retention-plan.json').write_text(json.dumps(plan, indent=2))
   assert retention.apply_plan(root, ledger, policy, plan, evidence=evidence) == [OLD]
+
+
+@pytest.mark.parametrize("engaged_min,active_frames,active_events", [(0.0, None, None), (10.0, 0, 0)])
+def test_disengaged_temporary_steer_status_allows_retirement(archive, engaged_min, active_frames, active_events):
+  root, ledger, policy = archive
+  rows = [json.loads(x) for x in ledger.read_text().splitlines()]
+  rows[0].update(engaged_min=engaged_min, steer_fault_frames=active_frames, steer_fault_events=active_events,
+                 reported_steer_fault_frames=500, reported_steer_fault_perm_frames=0)
+  ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+  report = retention.preview(root, ledger, policy, NOW)
+  assert [r["route"] for r in report["candidates"]] == [OLD]
+
+
+@pytest.mark.parametrize("updates", [
+  {"engaged_min": 0.0, "steer_fault_frames": None, "steer_fault_events": None,
+   "reported_steer_fault_frames": 1, "reported_steer_fault_perm_frames": 1},
+  {"engaged_min": 0.0, "steer_fault_frames": None, "steer_fault_events": None,
+   "reported_steer_fault_frames": None, "reported_steer_fault_perm_frames": None},
+  {"engaged_min": 5.0, "steer_fault_frames": 1, "steer_fault_events": 1,
+   "reported_steer_fault_frames": 1, "reported_steer_fault_perm_frames": 0},
+  {"engaged_min": 5.0, "steer_fault_frames": None, "steer_fault_events": None,
+   "reported_steer_fault_frames": 0, "reported_steer_fault_perm_frames": 0},
+])
+def test_permanent_active_or_unreviewed_steer_faults_are_kept(archive, updates):
+  root, ledger, policy = archive
+  rows = [json.loads(x) for x in ledger.read_text().splitlines()]
+  rows[0].update(updates)
+  ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+  report = retention.preview(root, ledger, policy, NOW)
+  assert report["candidates"] == []
+  assert report["kept"][OLD] == "reported or unreviewed steering faults"
+
+
+def test_reserve_bytes_trims_recent_routes_to_target_headroom(archive):
+  root, ledger, policy = archive
+  rows = [json.loads(x) for x in ledger.read_text().splitlines()]
+  rows[0]["start_wall"] = NOW - 86400
+  ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+  budget_35 = {**policy, "budget_bytes": 35}
+  assert retention.preview(root, ledger, budget_35, NOW)["candidates"] == []
+  plan = retention.preview(root, ledger, budget_35, NOW, incoming_bytes=10)
+  assert [r["route"] for r in plan["candidates"]] == [OLD]
+  assert retention.apply_plan(root, ledger, budget_35, plan) == [OLD]

@@ -78,6 +78,20 @@ def removal_record(at, route, plan_sha256):
   return {'at': at, 'removed': route, 'plan_sha256': plan_sha256, 'reason': 'age or capacity'}
 
 
+def _has_steering_fault_block(row):
+  active_frames = row.get('steer_fault_frames')
+  active_events = row.get('steer_fault_events')
+  if active_frames not in (0, None) or active_events not in (0, None):
+    return True
+  if (row.get('engaged_min') or 0) > 0 and (active_frames != 0 or active_events != 0):
+    return True
+  # Disengaged temporary EPS status alerts (e.g. driver torque while inactive) do not block
+  # retirement when permanent and active steering faults are both zero.
+  if 'reported_steer_fault_perm_frames' in row:
+    return row.get('reported_steer_fault_perm_frames') != 0
+  return row.get('reported_steer_fault_frames') != 0
+
+
 def preview(root, ledger_path, policy, now, incoming_bytes=0, keep=(), evidence=None):
   if root.is_symlink():
     raise ValueError('refusing cleanup through a linked archive root')
@@ -120,7 +134,7 @@ def preview(root, ledger_path, policy, now, incoming_bytes=0, keep=(), evidence=
         coverage.get('count') != len(indices) or coverage.get('missing_between')):
       kept[route] = 'partial or changed coverage'
       continue
-    if row.get('reported_steer_fault_frames') != 0:
+    if _has_steering_fault_block(row):
       kept[route] = 'reported or unreviewed steering faults'
       continue
     start, minutes = row.get('start_wall'), row.get('log_min')
@@ -199,15 +213,17 @@ def main():
   action.add_argument('--preview', type=Path, help='write a reviewable plan without deleting')
   action.add_argument('--apply', type=Path, help='apply an unchanged preview')
   action.add_argument('--enforce', action='store_true', help='clean expired routes and enforce the combined archive cap now')
+  parser.add_argument('--reserve-bytes', type=int, default=0,
+                      help='extra headroom bytes to keep below the archive cap')
   args = parser.parse_args()
   root, evidence = rlog_root(), evidence_root()
   with archive_lock(evidence):
     if args.enforce:
-      enforce(root, evidence)
+      enforce(root, evidence, incoming_bytes=args.reserve_bytes)
       return
     policy = read_policy(evidence)
     ledger = evidence / 'log-validation-ledger.jsonl'
-    report = preview(root, ledger, policy, time.time(), evidence=evidence)  # noqa: TID251
+    report = preview(root, ledger, policy, time.time(), incoming_bytes=args.reserve_bytes, evidence=evidence)  # noqa: TID251
     print(f"Archive (logs + evidence): {report['archive_bytes'] / 1e9:.3f} / {report['budget_bytes'] / 1e9:g} GB")
     print(f"Preview: {len(report['candidates'])} eligible route(s); {len(report['kept'])} kept")
     if args.preview:

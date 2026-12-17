@@ -1076,6 +1076,8 @@ def analyze(msgs, platform, alpha_longitudinal=None):
   _, cs_steer_fault_perm = _series(msgs, "carState", lambda m: 1.0 if m.carState.steerFaultPermanent else 0.0)
   r["reported_steer_fault_frames"] = (int(np.count_nonzero((cs_steer_fault_temp > .5) | (cs_steer_fault_perm > .5)))
                                       if len(t_cs) else None)
+  r["reported_steer_fault_perm_frames"] = (int(np.count_nonzero(cs_steer_fault_perm > .5))
+                                           if len(t_cs) else None)
   t_lp, lp_atarget = _series(msgs, "longitudinalPlan", lambda m: m.longitudinalPlan.aTarget)
   _, lp_cruise = _series(
     msgs, "longitudinalPlan",

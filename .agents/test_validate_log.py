@@ -2259,6 +2259,7 @@ def test_fault_published_after_disengagement_is_not_an_active_steering_fault(mon
   assert metrics['steer_fault_events'] == expected
   assert metrics['steer_fault_frames'] == expected
   assert metrics['reported_steer_fault_frames'] == 1
+  assert metrics['reported_steer_fault_perm_frames'] == int(fault_field == 'steerFaultPermanent')
   assert metrics['steering_override_events'] == expected
   assert metrics['lat_saturated_frac'] == pytest.approx(expected / (71 - int(flag_index == 0)))
   for pressed in observed['pedals']:
