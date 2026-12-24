@@ -2422,3 +2422,63 @@ def test_added_braking_uses_consumed_native_commands(extra_brake, native):
     assert result['overshoot_frac'] is None
     assert result['addon_mean'] is None
     assert result['honda_bite_frac'] is None
+
+
+def test_analyze_records_native_econ_exposure_and_rejects_invalid_or_stale_packets():
+  from openpilot.cereal import log
+
+  def make_trace(mode_packets):
+    msgs = []
+    # 500 frames at 100 Hz (5.0 s); active for frames 100..399 (3.0 s = 0.05 min).
+    for i in range(500):
+      ts = i * 10_000_000
+      cc = log.Event.new_message(logMonoTime=ts)
+      cc.init('carControl').longActive = 100 <= i < 400
+      co = log.Event.new_message(logMonoTime=ts)
+      co.init('carOutput').actuatorsOutput.accel = 0.0
+      cs = log.Event.new_message(logMonoTime=ts + 1_000_000)
+      spec = mode_packets.get(i)
+      state = cs.init('carState')
+      state.vEgo = 20.0
+      if spec is not None:
+        msg_valid, can_valid, mode_valid, eco_on = spec
+        cs.valid = msg_valid
+        state.canValid = can_valid
+        state.ecoModeValid = mode_valid
+        state.ecoMode = eco_on
+      ctl = log.Event.new_message(logMonoTime=ts)
+      ctl.init('controlsState')
+      lp = log.Event.new_message(logMonoTime=ts)
+      lp.init('longitudinalPlan')
+      msgs.extend((cc, co, cs, ctl, lp))
+    msgs.sort(key=lambda m: m.logMonoTime)
+    return msgs
+
+  # Valid ECON_ON at 1.00 s (holds through 2.00 s = 100 engaged frames = 1.00 s), then gap > 1.0 s.
+  # Invalid/non-fresh packets at 0.50 s, 2.50 s, 3.00 s must be ignored; disengaged packet at 4.20 s
+  # counts as a packet but adds zero engaged time.
+  econ_packets = {
+    50: (False, True, True, True),    # m.valid=False -> rejected
+    100: (True, True, True, True),    # accepted ECON=True at t=1.001s (covers i=101..200)
+    250: (True, False, True, True),   # canValid=False -> rejected
+    300: (True, True, False, True),   # ecoModeValid=False -> rejected
+    420: (True, True, True, True),    # accepted disengaged ECON=True
+  }
+  econ = validate_log.analyze(make_trace(econ_packets), ODYSSEY, alpha_longitudinal=True)
+  assert econ['econ_valid_packets'] == 2
+  assert econ['econ_on_packets'] == 2
+  assert econ['econ_engaged_min'] == pytest.approx(100 * 0.01 / 60.0, abs=1e-4)
+
+  # Verified Standard mode: valid packets present, zero ECON_ON packets and zero engaged minutes.
+  std_packets = dict.fromkeys((100, 200, 300), (True, True, True, False))
+  std = validate_log.analyze(make_trace(std_packets), ODYSSEY, alpha_longitudinal=True)
+  assert std['econ_valid_packets'] == 3
+  assert std['econ_on_packets'] == 0
+  assert std['econ_engaged_min'] == 0.0
+
+  # Only invalid packets: counts stay 0 and econ_engaged_min is None.
+  bad_only = validate_log.analyze(make_trace({100: (True, False, True, True), 150: (True, True, False, True)}),
+                                  ODYSSEY, alpha_longitudinal=True)
+  assert bad_only['econ_valid_packets'] == 0
+  assert bad_only['econ_on_packets'] == 0
+  assert bad_only['econ_engaged_min'] is None

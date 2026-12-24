@@ -136,6 +136,7 @@ LEVEL_RESPONSE_MIN_EPISODE_S = 2.0       # require a sustained hold, not a trans
 LOW_SPEED_CONFLICT_SEC_FLAG = 0.10  # positive request with BRAKE_REQUEST still live
 CAN_COMMAND_PERIOD_S = 0.02   # ACC_CONTROL is emitted at 50 Hz while carControl logs at 100 Hz
 LOW_SPEED_SKEW_S = CAN_COMMAND_PERIOD_S  # tolerate one complete command period at a request edge
+ECON_STATUS_MAX_AGE_S = 1.0   # s: max zero-order-hold age for fresh ECON_STATUS packets
 GAS_INACTIVE = -30000        # MUST track honda/hondacan.py create_acc_commands.
 REENGAGE_WINDOW_S = 0.50      # route 34 leaked stale brake for 0.20s after longitudinal re-entry
 REENGAGE_STALE_SEC_FLAG = 0.10
@@ -1078,6 +1079,16 @@ def analyze(msgs, platform, alpha_longitudinal=None):
                                       if len(t_cs) else None)
   r["reported_steer_fault_perm_frames"] = (int(np.count_nonzero(cs_steer_fault_perm > .5))
                                            if len(t_cs) else None)
+  econ_t, econ_v = [], []
+  for m in msgs:
+    if m.which() != "carState":
+      continue
+    state = m.carState
+    if bool(getattr(m, "valid", True)) and bool(getattr(state, "canValid", False)) and bool(getattr(state, "ecoModeValid", False)):
+      econ_t.append(m.logMonoTime / 1e9)
+      econ_v.append(1.0 if bool(getattr(state, "ecoMode", False)) else 0.0)
+  r["econ_valid_packets"] = len(econ_t) if len(t_cs) else None
+  r["econ_on_packets"] = int(sum(econ_v)) if len(t_cs) else None
   t_lp, lp_atarget = _series(msgs, "longitudinalPlan", lambda m: m.longitudinalPlan.aTarget)
   _, lp_cruise = _series(
     msgs, "longitudinalPlan",
@@ -1187,6 +1198,19 @@ def analyze(msgs, platform, alpha_longitudinal=None):
   # How much drive is behind every number below. Never flags - it sets how much this row is worth.
   r["log_min"] = float((grid[-1] - grid[0]) / 60.0) if len(grid) > 1 else 0.0
   r["engaged_min"] = float(active.sum() * dt / 60.0)
+  if econ_t and len(grid):
+    econ_t_arr = np.asarray(econ_t, dtype=float)
+    econ_v_arr = np.asarray(econ_v, dtype=float)
+    order = np.argsort(econ_t_arr, kind="mergesort")
+    econ_t_arr = econ_t_arr[order]
+    econ_v_arr = econ_v_arr[order]
+    ix = np.searchsorted(econ_t_arr, grid, side="right") - 1
+    safe_ix = np.maximum(ix, 0)
+    econ_fresh = (ix >= 0) & ((grid - econ_t_arr[safe_ix]) <= ECON_STATUS_MAX_AGE_S)
+    held = np.where(econ_fresh, econ_v_arr[safe_ix], 0.0)
+    r["econ_engaged_min"] = float((active & econ_fresh & (held > 0.5)).sum() * dt / 60.0)
+  else:
+    r["econ_engaged_min"] = None
   r["engaged_frac"] = float(active.mean()) if len(active) else 0.0
   r["engaged_mi"] = float(np.nansum(vego[active]) * dt / 1609.34) if active.sum() else 0.0
   r["vego_max"] = float(np.nanmax(vego)) if len(vego) else 0.0
@@ -2607,6 +2631,9 @@ def main():
   mode = _control_mode_description(r)
   if mode is not None:
     print(f"  mode:     {mode}")
+  if r.get("econ_valid_packets"):
+    econ_min = f"{r['econ_engaged_min']:.1f} min engaged" if r.get("econ_engaged_min") is not None else "n/a"
+    print(f"  econ:     {r['econ_on_packets']}/{r['econ_valid_packets']} valid packets ({econ_min})")
   for note in r["notes"]:
     print(f"  ! {note}")
   conv = {"controlsd crashes", "track RMS |aEgo-carControl|", "passthrough RMS",
