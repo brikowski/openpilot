@@ -1,3 +1,4 @@
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
@@ -353,7 +354,7 @@ def test_sidebar_network_tap_and_offroad_ssid(monkeypatch, started, parked, expe
 
 def test_network_ui_header_text_and_disconnect_clears_ip(monkeypatch):
   import raylib_nb as rl
-  from openpilot.system.ui.lib.wifi_manager import WifiManager
+  from openpilot.system.ui.lib.wifi_manager import NO_STATE, WifiManager
   from openpilot.system.ui.widgets import network as module
 
   monkeypatch.setattr(module.gui_app, "texture", lambda *args, **kwargs: rl.Texture())
@@ -383,10 +384,21 @@ def test_network_ui_header_text_and_disconnect_clears_ip(monkeypatch):
 
   fake_wm = object.__new__(WifiManager)
   fake_wm._exit = True
-  fake_wm._user_epoch = 0
-  fake_wm._ipv4_address = "192.168.1.42"
-  fake_wm._set_connecting(None)
-  assert fake_wm._ipv4_address == ""
+  fake_wm._active = False
+  fake_wm._lock = threading.RLock()
+  fake_wm._tethering_ssid = "comma-hotspot"
+  fake_wm._state = {**NO_STATE, "ssid": "HomeNet", "connected": True, "ip": "192.168.1.42"}
+  fake_wm._networks = []
+  fake_wm._forgetting = []
+  fake_wm._callback_queue = []
+  fake_wm._need_auth = []
+  fake_wm._activated = []
+  fake_wm._forgotten = []
+  fake_wm._networks_updated = []
+  fake_wm._disconnected = []
+  fake_wm._update(dict(NO_STATE))
+  assert fake_wm.ipv4_address == ""
+  assert fake_wm.connected_ssid is None
 
 
 def test_home_layout_ad_free_status_actions_and_upload_clearance(monkeypatch, tmp_path):
@@ -516,22 +528,20 @@ def test_home_layout_ad_free_status_actions_and_upload_clearance(monkeypatch, tm
 
 def test_saved_ssids_and_saved_networks_ui_forget(monkeypatch):
   import raylib_nb as rl
-  from openpilot.system.ui.lib.wifi_manager import WifiManager
+  from openpilot.system.ui.lib.wifi_manager import NO_STATE, WifiManager
   from openpilot.system.ui.widgets import network as module
 
   fake_wm = object.__new__(WifiManager)
   fake_wm._exit = True
+  fake_wm._lock = threading.RLock()
   fake_wm._tethering_ssid = "comma-hotspot"
-  fake_wm._connections = {
-    "comma-hotspot": "/conn/0",
-    "ZebraHome": "/conn/1",
-    "AlphaCafe": "/conn/2",
-    "AutoOpenGuest": "/conn/3",
+  fake_wm._state = {
+    **NO_STATE,
+    "saved": ["comma-hotspot", "ZebraHome", "AlphaCafe", "AutoOpenGuest"],
+    "ssid": "ZebraHome",
+    "connected": True,
   }
-  fake_wm._non_autoconnect_paths = {"/conn/3"}
   fake_wm._auto_open_connection = SimpleNamespace(ssid="AutoOpenGuest")
-  fake_wm._wifi_state = SimpleNamespace(ssid="ZebraHome", status=SimpleNamespace())
-  monkeypatch.setattr(WifiManager, "connected_ssid", property(lambda self: "ZebraHome"))
 
   assert fake_wm.saved_ssids == ["ZebraHome", "AlphaCafe"]
 
