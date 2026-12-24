@@ -53,6 +53,7 @@ def _run(long_active, accels, pitch, vego, aegos=None, long_control_state=LongCt
   CI.update([])   # populates CarState-derived attrs the controller reads (acc_hud, etc.)
 
   active_values = np.broadcast_to(np.asarray(long_active, dtype=bool), len(accels))
+  pitch_values = None if pitch is None else np.broadcast_to(np.asarray(pitch, dtype=float), len(accels))
   speed_values = np.broadcast_to(np.asarray(vego, dtype=float), len(accels))
   aego_values = np.zeros(len(accels)) if aegos is None else np.broadcast_to(np.asarray(aegos, dtype=float), len(accels))
   gas_pressed_values = np.broadcast_to(np.asarray(gas_pressed, dtype=bool), len(accels))
@@ -70,7 +71,7 @@ def _run(long_active, accels, pitch, vego, aegos=None, long_control_state=LongCt
     cc = structs.CarControl(
       enabled=True, latActive=False, longActive=bool(active_values[i]),
       actuators=structs.CarControl.Actuators(accel=float(accel), longControlState=int(long_states[i])),
-      orientationNED=[] if pitch is None else [0.0, float(pitch), 0.0],
+      orientationNED=[] if pitch_values is None else [0.0, float(pitch_values[i]), 0.0],
     )
     now = int(i * DT_CTRL * 1e9)
     if target_gear is not None:
@@ -101,17 +102,17 @@ ACCEL_SWEEP = np.concatenate([
 
 class TestOdysseyLongRails(unittest.TestCase):
   def test_brake_release_follows_coast_response_during_slow_request_easing(self):
-    requests = np.r_[np.full(70, -.2), np.linspace(-.4, -.2, 202), np.full(20, -.2)]
-    braking = np.r_[np.zeros(70, dtype=bool), np.ones(222, dtype=bool)]
-    response = np.r_[np.full(70, -.3), np.full(222, -.55)]
+    requests = np.r_[np.full(100, -.2), np.linspace(-.4, -.2, 202), np.full(20, -.2)]
+    braking = np.r_[np.zeros(100, dtype=bool), np.ones(222, dtype=bool)]
+    response = np.r_[np.full(100, -.3), np.full(222, -.55)]
     rejects, seen = _run(True, requests, pitch=0., vego=20., aegos=response, target_gear=7,
                          computer_braking=braking)
     assert not rejects
-    mild = [(i, command) for i, command in enumerate(seen) if i * 2 >= 70 and requests[i * 2] > -.3]
+    mild = [(i, command) for i, command in enumerate(seen) if i * 2 >= 100 and requests[i * 2] > -.3]
     assert mild
     assert all(gas == GAS_INACTIVE and brake == 0 for _, (_, gas, brake) in mild)
     assert all(abs(accel / 100 - requests[i * 2]) <= .01 for i, (accel, _, _) in mild)
-    assert any(brake == 1 for _, _, brake in seen[35:80])
+    assert any(brake == 1 for _, _, brake in seen[50:95])
 
   def test_brake_to_gas_handoff_waits_for_idle_feedback_inside_safety_rails(self):
     requests = [-.4] * 20 + [.05] * 40
@@ -212,7 +213,7 @@ class TestOdysseyLongRails(unittest.TestCase):
     rejects, seen = _run(True, requests, pitch=0.0, vego=20.0, aegos=aegos, target_gear=7)
     assert not rejects
     assert all(brake == 0 for _, _, brake in seen[:60])
-    assert all(accel == -15 and gas == GAS_INACTIVE and brake == 1 for accel, gas, brake in seen[90:120])
+    assert all(accel == -15 and gas == GAS_INACTIVE and brake == 1 for accel, gas, brake in seen[91:120])
     assert all(accel == 40 and gas > 0 and brake == 0 for accel, gas, brake in seen[120:])
 
   def test_unknown_coast_keeps_easing_braking_without_changing_accel(self):
@@ -391,6 +392,17 @@ class TestOdysseyLongRails(unittest.TestCase):
     assert np.median([gas for _, gas, _ in climb[-50:]]) > np.median([gas for _, gas, _ in climb_level[-50:]])
     params = CarControllerParams(_car_params())
     assert max(gas for _, gas, _ in steep) <= params.BOSCH_GAS_LOOKUP_V[-1] <= GAS_MAX
+
+  def test_grade_gas_zero_pitch_crossing_stays_smooth_inside_safety_rails(self):
+    """Crests and valleys must not jump GAS_COMMAND when raw and filtered pitch briefly disagree."""
+    pitches = np.r_[np.linspace(0.03, -0.02, 120), np.linspace(-0.02, 0.03, 120)]
+    accels = np.full(len(pitches), 0.15)
+    rejects, seen = _run(True, accels, pitch=pitches, vego=22.0, aegos=accels, target_gear=7)
+    assert not rejects
+    gases = np.array([gas for _, gas, _ in seen])
+    assert all(accel == 15 and brake == 0 for accel, _, brake in seen)
+    assert (gases >= 0).all()
+    assert np.max(np.abs(np.diff(gases))) <= 15
 
   def test_uphill_negative_request_keeps_existing_gas_until_the_bounded_release(self):
     """A climb may need engine output for a negative net request, without arming gas from coast."""

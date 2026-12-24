@@ -67,16 +67,14 @@ active safety rails.
     confirms inactive gas and braking, without waiting for the coast learner to settle.
   - Excess road-speed braking may release early when fresh active brake feedback (`COMPUTER_BRAKING`
     or finite `USER_BRAKE` above one DBC step) and a same-gear coast forecast show coast supplies
-    the negative request (and current overdeceleration exists). Starting a brake release from
-    settled brake history with a held/easing request and both current and filtered excess
-    deceleration allows half of the response margin on the coast forecast; settled same-gear
-    handoffs retain the full margin as hysteresis against forecast drift and measured shortfall,
-    and retain the filtered brake-response error (`odyssey_brake_response_error`) during post-brake
-    coast so a transient single-frame release rebound does not immediately re-enter braking while
-    filtered deceleration still exceeds the request and the coast forecast remains within margin
-    (stronger requests, sustained shortfall once filtered error drops `<= 0`, gear changes, pedal
-    presses, invalid/stale CAN, and accepted mode changes still restore braking or clear the
-    filter immediately).
+    the negative request (`passive_accel <= request`) with both current and filtered excess
+    deceleration; settled same-gear handoffs retain the full response margin as post-release
+    hysteresis against forecast drift and measured shortfall, and retain the filtered brake-response
+    error (`odyssey_brake_response_error`) during post-brake coast so a transient single-frame
+    release rebound does not immediately re-enter braking while filtered deceleration still exceeds
+    the request and the coast forecast remains within margin (stronger requests, sustained shortfall
+    once filtered error drops `<= 0`, gear changes, pedal presses, invalid/stale CAN, and accepted
+    mode changes still restore braking or clear the filter immediately).
   - At 5–35 m/s in PID control with qualified CAN and pose, an active brake remains available
     through zero and positive net-acceleration requests below the learned coast acceleration and
     releases when the request reaches that forecast (preserving raw `ACCEL_COMMAND`). A settled hold
@@ -95,9 +93,10 @@ active safety rails.
 ### Gas feedforward and response feedback
 
 - Odyssey grade compensation adjusts `gas_accel` linearly (`accel + 0.8 * g * sin(pitch)`, floored
-  at `BOSCH_GAS_LOOKUP_BP[0]`) for both uphill and downhill requests before applying the stock
-  `[0, 1600]` gas lookup, while leaving `ACCEL_COMMAND` raw. (At road speed, brake-domain
-  `ACCEL_COMMAND` also preserves the bounded raw request.)
+  at `BOSCH_GAS_LOOKUP_BP[0]`) using filtered pitch continuously across zero-pitch crossings (without
+  a raw/filtered sign gate; invalid pose clears the filter) before applying the stock `[0, 1600]` gas
+  lookup, while leaving `ACCEL_COMMAND` raw. (At road speed, brake-domain `ACCEL_COMMAND` also
+  preserves the bounded raw request.)
 - After 0.5 s of continuous active gas, the response observer compares the earlier `carControl`
   request with measured `aEgo` within the same received target gear and transmission-activity byte
   and applies a bounded, slewed correction to `GAS_COMMAND` only:
@@ -125,10 +124,11 @@ active safety rails.
 ### Passive coast learning and downhill release
 
 - Learns passive acceleration only from previously issued, settled, pedal-free coast or a settled
-  negative-request brake selection with inactive actuators in the same target gear with valid CAN
-  and fresh received gear, gas, and braking state, using the recent five-sample median (first five
-  settled observations use consecutive ACC cycles; established estimates update every 100 ms; new
-  coast starts a fresh sample buffer while keeping a learned same-gear forecast available).
+  negative-request brake selection with inactive actuators in the same target gear and
+  transmission-activity byte (`TRANS_SHIFT_ACTIVITY`) with valid CAN and fresh received gear, gas,
+  and braking state, using five settled 100 ms samples for initial acquisition and a nine-sample
+  100 ms median for established estimates (new coast or a gear/shift-activity change starts a fresh
+  sample buffer while keeping a learned same-gear forecast available).
 - Learning and prediction share live calibrated pitch as their gravity reference (gas feedforward
   and response feedback keep their separate filtered pitch). All coast observations require
   `USER_BRAKE` within one DBC quantization step of zero (qualified by the shared VSA reception
