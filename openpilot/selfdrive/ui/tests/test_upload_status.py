@@ -25,19 +25,21 @@ def indicator(monkeypatch, tmp_path):
   monkeypatch.setattr(module, 'get_alert', lambda _: None)
   now = [0.]
   monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: now[0], time=lambda: 1800000000. + now[0]))
-  labels, bars = [], []
+  labels, bars, dots = [], [], []
   monkeypatch.setattr(module, 'gui_label', lambda rect, text, *a, **kw: labels.append(text))
   monkeypatch.setattr(module.rl, 'draw_rectangle_rounded', lambda rect, *a: bars.append(rect))
   monkeypatch.setattr(module.rl, 'draw_rectangle_rounded_lines_ex', lambda *a: None)
+  monkeypatch.setattr(module.rl, 'draw_circle', lambda *a: dots.append(a[-1]))
   path = tmp_path / 'status.json'
   write_status(path)
   widget = module.UploadStatus(path)
-  return SimpleNamespace(module=module, state=state, device=device, now=now, labels=labels, bars=bars, path=path, widget=widget)
+  return SimpleNamespace(module=module, state=state, device=device, now=now, labels=labels, bars=bars, dots=dots, path=path, widget=widget)
 
 
 def render(indicator):
   indicator.labels.clear()
   indicator.bars.clear()
+  indicator.dots.clear()
   indicator.widget._render(rl.Rectangle(300, 0, 1860, 1080))
 
 
@@ -144,6 +146,7 @@ def test_mici_main_hides_status_under_screensaver_and_dialogs(indicator, monkeyp
 
 @pytest.mark.parametrize('parked', [False, True])
 def test_upload_start_progress_and_completion_do_not_extend_idle_timeouts(display, backlight, screen, monkeypatch, tmp_path, parked):
+  from openpilot.selfdrive.ui.display_wake import OFFROAD_DISPLAY_TIMEOUT
   from openpilot.selfdrive.ui.layouts import screensaver
   from openpilot.selfdrive.ui.widgets import upload_status
   from openpilot.selfdrive.ui.ui_state import car
@@ -160,22 +163,23 @@ def test_upload_start_progress_and_completion_do_not_extend_idle_timeouts(displa
   monkeypatch.setattr(upload_status, 'gui_label', lambda *a, **kw: None)
   monkeypatch.setattr(upload_status.rl, 'draw_rectangle_rounded', lambda *a: None)
   monkeypatch.setattr(upload_status.rl, 'draw_rectangle_rounded_lines_ex', lambda *a: None)
+  monkeypatch.setattr(upload_status.rl, 'draw_circle', lambda *a: None)
   path = tmp_path / 'status.json'
   widget = upload_status.UploadStatus(path)
-  for timestamp, status in [(0, 'checking'), (9, 'uploading'), (10, 'uploading'), (30, 'complete'), (59, 'uploading'),
-                            (60, 'complete'), (62, 'complete'), (100, 'retrying')]:
+  for timestamp, status in [(0, 'checking'), (29, 'uploading'), (30, 'uploading'), (60, 'complete'), (89, 'uploading'),
+                            (90, 'complete'), (92, 'complete'), (120, 'retrying')]:
     now[0] = timestamp
     write_status(path, status, updated_at=timestamp, pending_bytes=0 if status == 'complete' else 1024,
                  last_success_at=1799999940., error=None)
     advance(screen, timestamp)
     widget._render(rl.Rectangle(0, 0, 2160, 1080))
     device.update()
-    assert device._wake_policy.deadline == 60
-    assert device.awake == (timestamp < 62)
-    if timestamp >= 10:
+    assert device._wake_policy.deadline == OFFROAD_DISPLAY_TIMEOUT
+    assert device.awake == (timestamp < OFFROAD_DISPLAY_TIMEOUT + 2)
+    if timestamp >= screensaver.IDLE_TIMEOUT:
       assert screen.app.get_active_widget() is screen.saver
   assert device._brightness_target == 0
-  assert backlight[0] == backlight[1] == [(62, False)]
+  assert backlight[0] == backlight[1] == [(OFFROAD_DISPLAY_TIMEOUT + 2, False)]
 
 
 def test_optional_bytes_verified_success_and_failure_detail(indicator):
@@ -221,3 +225,23 @@ def test_upload_status_meets_c3x_minimum_font_size(indicator, monkeypatch):
   monkeypatch.setattr(indicator.module, 'gui_label', lambda rect, text, font_size=0, *a, **kw: sizes.append(font_size))
   indicator.widget._render(rl.Rectangle(300, 0, 1860, 1080))
   assert sizes and all(size >= 38 for size in sizes)
+
+
+def test_upload_status_aligns_with_content_margin_and_uses_semantic_colors(indicator):
+  render(indicator)
+  assert indicator.bars[0].width == 1780
+  uploading_rgb = (indicator.dots[0].r, indicator.dots[0].g, indicator.dots[0].b)
+  assert uploading_rgb == (91, 162, 255)
+
+  for step, (state, error, expected_rgb) in enumerate([
+    ('complete', None, (86, 202, 145)),
+    ('waiting_wifi', None, (232, 184, 62)),
+    ('retrying', 'timeout', (232, 184, 62)),
+    ('sign_in', None, (235, 87, 87)),
+    ('retrying', 'archive_full', (235, 87, 87)),
+  ], start=1):
+    indicator.now[0] = float(step)
+    write_status(indicator.path, state, completed=4 if state == 'complete' else 1, updated_at=float(step), error=error)
+    render(indicator)
+    dot = indicator.dots[0]
+    assert (dot.r, dot.g, dot.b) == expected_rgb

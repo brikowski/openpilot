@@ -6,7 +6,7 @@ from openpilot.cereal import log
 from openpilot.selfdrive.ui.onroad.lead_bar import LANE_EDGES, LANE_LINE_PROB, LeadBar, StopBar
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
-from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
 from openpilot.system.ui.lib.polygon import draw_polygon, Gradient
 from openpilot.system.ui.widgets import Widget
 
@@ -21,6 +21,20 @@ STOCK_PATH_GRADIENT = Gradient(
   stops=[0.0, 0.5, 1.0],
 )
 
+OVERRIDE_PATH_GRADIENT = Gradient(
+  start=(0.0, 1.0),
+  end=(0.0, 0.0),
+  colors=[rl.Color(56, 172, 255, 130), rl.Color(96, 200, 255, 96), rl.Color(96, 200, 255, 0)],
+  stops=[0.0, 0.5, 1.0],
+)
+
+DISENGAGED_PATH_GRADIENT = Gradient(
+  start=(0.0, 1.0),
+  end=(0.0, 0.0),
+  colors=[rl.Color(205, 215, 225, 92), rl.Color(190, 200, 212, 64), rl.Color(190, 200, 212, 0)],
+  stops=[0.0, 0.5, 1.0],
+)
+
 
 @dataclass
 class ModelPoints:
@@ -29,7 +43,7 @@ class ModelPoints:
 
 
 class ModelRenderer(Widget):
-  LANE_LINE_WIDTHS = (0.025, 0.025, 0.025, 0.025)
+  LANE_LINE_WIDTHS = (0.020, 0.036, 0.036, 0.020)
   ROAD_EDGE_WIDTH = 0.025
 
   def __init__(self):
@@ -227,7 +241,7 @@ class ModelRenderer(Widget):
 
       saturation = min(abs(self._acceleration_x[i] * 1.5), 1)
       lightness = np.interp(saturation, [0.0, 1.0], [0.95, 0.62])
-      alpha = np.interp(lin_grad_point, [0.75 / 2.0, 0.75], [0.4, 0.0])
+      alpha = np.interp(lin_grad_point, [0.75 / 2.0, 0.75], [0.5, 0.0])
 
       # Use HSL to RGB conversion
       color = self._hsla_to_color(path_hue / 360.0, saturation, lightness, alpha)
@@ -252,7 +266,8 @@ class ModelRenderer(Widget):
       if lane_line.projected_points.size == 0:
         continue
 
-      alpha = np.clip(self._lane_line_probs[i], 0.0, 0.7)
+      prob = self._lane_line_probs[i]
+      alpha = np.clip(prob, 0.0, 0.85) if i in (1, 2) else np.clip(prob * 0.65, 0.0, 0.45)
       color = rl.Color(255, 255, 255, int(alpha * 255))
       draw_polygon(self._rect, lane_line.projected_points, color)
 
@@ -261,14 +276,19 @@ class ModelRenderer(Widget):
         continue
 
       alpha = np.clip(1.0 - self._road_edge_stds[i], 0.0, 1.0)
-      color = rl.Color(255, 0, 0, int(alpha * 255))
+      color = rl.Color(235, 130, 75, int(alpha * 0.65 * 255))
       draw_polygon(self._rect, road_edge.projected_points, color)
 
   def _draw_path(self):
     if not self._path.projected_points.size:
       return
 
-    if not ui_state.has_longitudinal_control:
+    status = getattr(ui_state, "status", UIStatus.ENGAGED)
+    if status == UIStatus.DISENGAGED:
+      draw_polygon(self._rect, self._path.projected_points, gradient=DISENGAGED_PATH_GRADIENT)
+    elif status == UIStatus.OVERRIDE:
+      draw_polygon(self._rect, self._path.projected_points, gradient=OVERRIDE_PATH_GRADIENT)
+    elif not ui_state.has_longitudinal_control:
       draw_polygon(self._rect, self._path.projected_points, gradient=STOCK_PATH_GRADIENT)
     elif len(self._path_gradient.colors) > 1:
       draw_polygon(self._rect, self._path.projected_points, gradient=self._path_gradient)

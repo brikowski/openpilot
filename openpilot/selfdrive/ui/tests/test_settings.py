@@ -334,6 +334,7 @@ def test_sidebar_network_tap_and_offroad_ssid(monkeypatch, started, parked, expe
   monkeypatch.setattr(module.gui_app, "font", lambda *args, **kwargs: rl.Font())
 
   sb = module.Sidebar()
+  assert module.FONT_SIZE >= 38
   sb._net_type = module.NETWORK_TYPES[log.DeviceState.NetworkType.wifi]
   wifi_manager = SimpleNamespace(is_tethering_active=lambda: False, connected_ssid="OdysseyGuest")
   sb.set_wifi_manager(wifi_manager)
@@ -448,9 +449,11 @@ def test_home_layout_ad_free_status_actions_and_upload_clearance(monkeypatch, tm
 
   monkeypatch.setattr(home_module, "UpdateAlert", lambda: SimpleNamespace(refresh=lambda: False, set_dismiss_callback=lambda cb: None))
   monkeypatch.setattr(home_module, "OffroadAlert", lambda: SimpleNamespace(refresh=lambda: 0, set_dismiss_callback=lambda cb: None))
-  monkeypatch.setattr(home_module, "LongitudinalModeButton", lambda: SimpleNamespace(set_rect=lambda r: None, set_visible=lambda v: None,
-                                                                                    set_position=lambda x, y: None, is_visible=False,
-                                                                                    render=lambda: None))
+  monkeypatch.setattr(home_module, "LongitudinalModeButton", lambda: SimpleNamespace(
+    rect=rl.Rectangle(0, 0, 280, 70), set_rect=lambda r: None, set_visible=lambda v: None,
+    set_position=lambda x, y: setattr(layout_pos, 'y', y), is_visible=True, render=lambda: None,
+  ))
+  layout_pos = SimpleNamespace(y=0)
   monkeypatch.setattr(home_module.gui_app, "font", lambda *args, **kwargs: rl.Font())
 
   params.put("Notifications", [{"id": "ad", "image": "/tmp/promo.png", "dismissed": False}], block=True)
@@ -460,9 +463,12 @@ def test_home_layout_ad_free_status_actions_and_upload_clearance(monkeypatch, tm
                                  connecting_to_ssid=None, ipv4_address="10.0.0.55")
   layout.set_wifi_manager(wifi_manager)
   layout.set_rect(rl.Rectangle(300, 0, 1860, 1080))
+  layout.update_available = True
   layout._update_state()
   layout._refresh()
 
+  assert layout_pos.y == layout.update_notif_rect.y == layout.alert_notif_rect.y
+  assert layout.alert_notif_rect.x == layout.update_notif_rect.x + layout.update_notif_rect.width + home_module.SPACING
   assert layout.left_column_rect.y + layout.left_column_rect.height <= 1080 - 156
   assert layout.right_column_rect.y + layout.right_column_rect.height <= 1080 - 156
 
@@ -510,10 +516,18 @@ def test_home_layout_ad_free_status_actions_and_upload_clearance(monkeypatch, tm
 
   opened_panels = []
   layout.set_open_settings_callback(opened_panels.append)
+  from openpilot.system.ui.lib.application import MousePos
+  layout._status_card._handle_mouse_release(MousePos(layout._status_card._wifi_row_rect.x + 20,
+                                                      layout._status_card._wifi_row_rect.y + 20))
   layout._actions_card._wifi_btn._click_callback()
   layout._actions_card._toggles_btn._click_callback()
   layout._actions_card._software_btn._click_callback()
-  assert opened_panels == [PanelType.NETWORK, PanelType.TOGGLES, PanelType.SOFTWARE]
+  assert opened_panels == [PanelType.NETWORK, PanelType.NETWORK, PanelType.TOGGLES, PanelType.SOFTWARE]
+
+  # Stub-safe SubMaster read when deviceState has not been seen yet.
+  state.sm = SimpleNamespace()
+  stub_rows = layout._status_card._get_rows()
+  assert stub_rows[1][1] == "—"
 
   layout._actions_card._reboot_btn._click_callback()
   assert len(dialogs) == 1

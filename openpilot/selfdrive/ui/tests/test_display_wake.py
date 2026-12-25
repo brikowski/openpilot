@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 import raylib_nb as rl
 
-from openpilot.selfdrive.ui.display_wake import DISPLAY_TIMEOUT, DisplayWakePolicy
+from openpilot.selfdrive.ui.display_wake import DISPLAY_TIMEOUT, OFFROAD_DISPLAY_TIMEOUT, DisplayWakePolicy
 
 
 def step(policy, now, *, ignition=True, started=True, enabled=False, alert=None,
@@ -14,6 +14,7 @@ def step(policy, now, *, ignition=True, started=True, enabled=False, alert=None,
 
 def test_onroad_timeout_touch_and_alert_wake():
   assert DISPLAY_TIMEOUT == 60
+  assert OFFROAD_DISPLAY_TIMEOUT == 90
   policy = DisplayWakePolicy()
   assert step(policy, 0) == (True, False)
   assert step(policy, 60) == (True, False)
@@ -235,21 +236,22 @@ def test_popup_holds_display_and_full_timeout_starts_after_it_clears(display, le
 def test_timeout_applies_onroad_and_offroad_and_touch_restarts_it(display, onroad):
   from openpilot.selfdrive.ui import ui_state as module
 
+  timeout = DISPLAY_TIMEOUT if onroad else OFFROAD_DISPLAY_TIMEOUT
   state, device, now = display
   state.started = state.ignition = onroad
   device._update_wakefulness()
-  now[0] = DISPLAY_TIMEOUT + 3
+  now[0] = timeout + 3
   device._update_wakefulness()
   assert not device.awake
   module.gui_app.mouse_events = [SimpleNamespace(left_down=True)]
-  now[0] = 64
+  now[0] = timeout + 4
   device._update_wakefulness()
   assert device.awake
   module.gui_app.mouse_events = []
-  now[0] = 124
+  now[0] = 2 * timeout + 4
   device._update_wakefulness()
   assert device.awake
-  now[0] = 127
+  now[0] = 2 * timeout + 7
   device._update_wakefulness()
   assert not device.awake
 
@@ -258,6 +260,7 @@ def test_timeout_applies_onroad_and_offroad_and_touch_restarts_it(display, onroa
 def test_menu_timeout_does_not_wait_for_or_turn_off_display(display, monkeypatch, ignition, big, timeout):
   from openpilot.selfdrive.ui import ui_state as module
 
+  expected_display = DISPLAY_TIMEOUT if ignition else OFFROAD_DISPLAY_TIMEOUT
   state, device, now = display
   state.ignition = state.started = ignition
   monkeypatch.setattr(module.gui_app, 'big_ui', lambda: big)
@@ -270,7 +273,7 @@ def test_menu_timeout_does_not_wait_for_or_turn_off_display(display, monkeypatch
   now[0] += .1
   device._update_wakefulness()
   assert callbacks == [timeout + .1]
-  assert device.awake and device._wake_policy.deadline == DISPLAY_TIMEOUT
+  assert device.awake and device._wake_policy.deadline == expected_display
   now[0] += 1
   device._update_wakefulness()
   assert callbacks == [timeout + .1]
@@ -313,7 +316,7 @@ def test_ignition_restores_short_menu_timeout_before_onroad_startup(display):
   now[0] = 15.1
   device._update_wakefulness()
   assert callbacks == [15.1]
-  assert device.awake and device._wake_policy.deadline == 65
+  assert device.awake and device._wake_policy.deadline == 5 + OFFROAD_DISPLAY_TIMEOUT
 
 
 @pytest.fixture
@@ -347,16 +350,17 @@ def test_idle_backlight_fades_before_panel_and_rendering_stop(display, backlight
   assert callbacks == [menu_timeout + .1]
   assert device.awake
 
+  expected_display = DISPLAY_TIMEOUT if onroad else OFFROAD_DISPLAY_TIMEOUT
   levels = []
   for offset in (0, .4, 1, 1.6, 2, 3):
-    now[0] = DISPLAY_TIMEOUT + offset
+    now[0] = expected_display + offset
     device.update()
     levels.append(round(device._brightness_target * (1 - module.gui_app._dim_color.a / 255)))
     if device.awake:
       assert device._brightness_target >= module.BACKLIGHT_MIN
     assert device.awake == (offset < 2)
   assert levels == [brightness, round(brightness * 0.8), round(brightness * 0.5), round(brightness * 0.2), 0, 0]
-  assert power == render == [(DISPLAY_TIMEOUT + 2, False)]
+  assert power == render == [(expected_display + 2, False)]
   assert callbacks == [menu_timeout + .1]
 
 

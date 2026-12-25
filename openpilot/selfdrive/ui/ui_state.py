@@ -12,7 +12,7 @@ from openpilot.common.realtime import drop_realtime
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.lib.prime_state import PrimeState
-from openpilot.selfdrive.ui.display_wake import DISPLAY_TIMEOUT, DisplayWakePolicy
+from openpilot.selfdrive.ui.display_wake import DISPLAY_TIMEOUT, OFFROAD_DISPLAY_TIMEOUT, DisplayWakePolicy
 from openpilot.selfdrive.ui.lib.notifications import Notifications
 from openpilot.selfdrive.ui.onroad.lead_bar import get_planned_stop_distance, hysteresis
 from openpilot.system.ui.lib.application import gui_app
@@ -472,10 +472,11 @@ class Device:
         callback()
     self._prev_timed_out = timed_out
 
+    display_timeout = OFFROAD_DISPLAY_TIMEOUT if (not ui_state.started or ui_state.parked) else DISPLAY_TIMEOUT
     parked = ui_state.parked
     if parked != self._parked:
       self._parked = parked
-      self._wake_policy.reset(now, DISPLAY_TIMEOUT)
+      self._wake_policy.reset(now, display_timeout)
     alert = None
     enabled = None
     if ui_state.started:
@@ -503,7 +504,7 @@ class Device:
 
     stopping = self._is_stopping_approach(enabled)
     awake, _ = self._wake_policy.update(
-      now, DISPLAY_TIMEOUT, ignition=ui_state.ignition, started=ui_state.started,
+      now, display_timeout, ignition=ui_state.ignition, started=ui_state.started,
       enabled=enabled, alert=alert,
       touch=touch, offroad_alerts=self._offroad_alerts if not ui_state.started else None,
       pc=PC, dark=self._dark and ui_state.started and ui_state.light_sensor >= 0, stopping=stopping)

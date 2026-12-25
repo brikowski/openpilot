@@ -1,3 +1,4 @@
+import math
 import time
 
 import raylib_nb as rl
@@ -9,14 +10,14 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.odyssey import OdysseyAnimation
 
 
-IDLE_TIMEOUT = 10.0
+IDLE_TIMEOUT = 30.0
 
 
 class Screensaver(Widget):
   def __init__(self, *menus: Widget):
     super().__init__()
     self._menus = menus
-    self._animation = self._child(OdysseyAnimation())
+    self._animation = self._child(OdysseyAnimation(screensaver=True))
     self._multi_touch = True
     self._last_interaction = time.monotonic()
     self._alerts = device.offroad_alerts
@@ -61,6 +62,14 @@ class Screensaver(Widget):
 
   def _render(self, rect: rl.Rectangle):
     rl.draw_rectangle_rec(rect, rl.BLACK)
-    width = min(rect.width * 0.8, rect.height * 1.6)
+    width = min(rect.width * 0.72, rect.height * 1.44)
     height = width / 2
-    self._animation.render(rl.Rectangle(rect.x + (rect.width - width) / 2, rect.y + (rect.height - height) / 2, width, height))
+    elapsed = time.monotonic()
+    # Gentle Lissajous drift and dimmed tint help prevent OLED burn-in while idle.
+    max_dx = max(0.0, (rect.width - width) * 0.35)
+    max_dy = max(0.0, (rect.height - height) * 0.35)
+    dx = math.sin(elapsed * 0.13) * max_dx
+    dy = math.sin(elapsed * 0.09 + 1.1) * max_dy
+    self._animation.render(rl.Rectangle(rect.x + (rect.width - width) / 2 + dx,
+                                        rect.y + (rect.height - height) / 2 + dy,
+                                        width, height))

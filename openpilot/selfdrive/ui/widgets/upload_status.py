@@ -38,6 +38,23 @@ ERROR_DETAILS = {
 }
 
 
+ACCENT_COMPLETE = rl.Color(86, 202, 145, 255)
+ACCENT_ACTIVE = rl.Color(91, 162, 255, 255)
+ACCENT_WARNING = rl.Color(232, 184, 62, 255)
+ACCENT_ERROR = rl.Color(235, 87, 87, 255)
+CRITICAL_ERRORS = frozenset({'archive_full', 'content_mismatch', 'local_storage', 'receipt_storage'})
+
+
+def _accent_color(state: str, error: str | None) -> rl.Color:
+  if state == 'complete':
+    return ACCENT_COMPLETE
+  if state == 'sign_in' or error in CRITICAL_ERRORS:
+    return ACCENT_ERROR
+  if state in ('waiting_wifi', 'retrying', 'unavailable'):
+    return ACCENT_WARNING
+  return ACCENT_ACTIVE
+
+
 def read_status(path, now):
   try:
     with path.open() as stream:
@@ -100,12 +117,16 @@ class UploadStatus(Widget):
         detail += f' | Last {elapsed} ago'
     active = data['state'] in ('uploading', 'complete')
     fraction = data['completed'] / data['total'] if active and data['total'] else float(data['state'] == 'complete')
-    color = rl.Color(86, 202, 145, 255) if data['state'] == 'complete' else rl.Color(91, 162, 255, 255)
-    width = min(1320, rect.width - 80)
+    color = _accent_color(data['state'], data.get('error'))
+    border = (rl.Color(color.r, color.g, color.b, 85) if data['state'] in ('complete', 'sign_in', 'waiting_wifi', 'retrying', 'unavailable')
+              or data.get('error') in CRITICAL_ERRORS else rl.Color(255, 255, 255, 36))
+    width = min(1780, rect.width - 80)
     panel = rl.Rectangle(rect.x + (rect.width - width) / 2, rect.y + rect.height - 156, width, 132)
     rl.draw_rectangle_rounded(panel, 0.28, 12, rl.Color(30, 33, 39, 248))
-    rl.draw_rectangle_rounded_lines_ex(panel, 0.28, 12, 2, rl.Color(255, 255, 255, 28))
-    gui_label(rl.Rectangle(panel.x + 28, panel.y + 12, width - 56, 46), title, 42, font_weight=FontWeight.MEDIUM, elide_right=True)
+    rl.draw_rectangle_rounded_lines_ex(panel, 0.28, 12, 2, border)
+    dot_alpha = round(255 * (0.55 + 0.45 * math.sin(now * 4.0))) if data['state'] == 'uploading' else 255
+    rl.draw_circle(int(panel.x + 38), int(panel.y + 35), 9, rl.Color(color.r, color.g, color.b, dot_alpha))
+    gui_label(rl.Rectangle(panel.x + 62, panel.y + 12, width - 90, 46), title, 42, font_weight=FontWeight.MEDIUM, elide_right=True)
     gui_label(rl.Rectangle(panel.x + 28, panel.y + 60, width - 56, 42), detail, 38,
               color=rl.Color(195, 205, 218, 255), alignment=TextAlignment.LEFT, elide_right=True)
     bar = rl.Rectangle(panel.x + 28, panel.y + 112, width - 56, 10)

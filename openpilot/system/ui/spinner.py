@@ -11,12 +11,12 @@ from openpilot.system.ui.widgets.odyssey import OdysseyAnimation
 
 # Constants
 if gui_app.big_ui():
-  PROGRESS_BAR_WIDTH = 1000
-  PROGRESS_BAR_HEIGHT = 20
+  PROGRESS_BAR_WIDTH = 960
+  PROGRESS_BAR_HEIGHT = 12
   ANIMATION_WIDTH = 1200
   ANIMATION_HEIGHT = 600
   WRAPPED_SPACING = 50
-  CENTERED_SPACING = 80
+  CENTERED_SPACING = 52
   FONT_SIZE = 96
   LINE_HEIGHT = 104
 else:
@@ -29,7 +29,7 @@ else:
   FONT_SIZE = 32
   LINE_HEIGHT = 36
 MARGIN_H = 100
-DARKGRAY = rl.Color(55, 55, 55, 255)
+DARKGRAY = rl.Color(38, 42, 50, 255)
 
 
 def clamp(value, min_value, max_value):

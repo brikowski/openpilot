@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 
 DISPLAY_TIMEOUT = 60
+OFFROAD_DISPLAY_TIMEOUT = 90
 NIGHT_DISPLAY_TIMEOUT = 15
 
 

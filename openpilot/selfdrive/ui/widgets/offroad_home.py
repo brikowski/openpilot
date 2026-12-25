@@ -104,7 +104,9 @@ def format_car_fingerprint(fingerprint: str | None) -> str:
 
 def get_car_voltage() -> tuple[str, rl.Color] | None:
   sm = ui_state.sm
-  if not sm.seen.get("peripheralState", False) or not sm.valid.get("peripheralState", False):
+  seen = getattr(sm, "seen", {})
+  valid = getattr(sm, "valid", {})
+  if not seen.get("peripheralState", False) or not valid.get("peripheralState", False):
     return None
   ps = sm["peripheralState"]
   if ps.pandaType == log.PandaState.PandaType.unknown or ps.voltage <= 0:
@@ -169,6 +171,10 @@ class DeviceStatusCard(Widget):
     super().__init__()
     self._repo_root = repo_root or Path(BASEDIR)
     self._wifi_manager = None
+    self._open_settings_callback: Callable[[PanelType], None] | None = None
+    self._wifi_row_rect = rl.Rectangle(0, 0, 0, 0)
+    self._chevron = gui_app.texture("icons/chevron_right.png", 26, 26)
+    self._free_pct: float | None = None
     self._mount_text = tr("Uncalibrated")
     self._learner_text = ""
     self._root_build_text = "—"
@@ -176,6 +182,14 @@ class DeviceStatusCard(Widget):
 
   def set_wifi_manager(self, wifi_manager) -> None:
     self._wifi_manager = wifi_manager
+
+  def set_open_settings_callback(self, callback: Callable[[PanelType], None] | None) -> None:
+    self._open_settings_callback = callback
+
+  def _handle_mouse_release(self, mouse_pos) -> None:
+    if (self._open_settings_callback is not None and
+        rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._wifi_row_rect)):
+      self._open_settings_callback(PanelType.NETWORK)
 
   def refresh(self) -> None:
     self._mount_text, self._learner_text = format_calibration_summary(ui_state.params)
@@ -214,11 +228,13 @@ class DeviceStatusCard(Widget):
 
     storage_text = "—"
     storage_color = rl.WHITE
+    self._free_pct = None
     temp_text = ""
     temp_color = LABEL_MUTED_COLOR
-    if ui_state.sm.seen["deviceState"]:
+    if getattr(ui_state.sm, "seen", {}).get("deviceState", False):
       ds = ui_state.sm["deviceState"]
       free_pct = max(0.0, min(100.0, float(ds.freeSpacePercent)))
+      self._free_pct = free_pct
       storage_text = tr("{}% free").format(round(free_pct))
       if free_pct < 10.0:
         storage_color = DANGER_COLOR
@@ -273,20 +289,44 @@ class DeviceStatusCard(Widget):
       y = rows_top + idx * row_h
       if idx > 0:
         rl.draw_line(int(rect.x + pad_x), int(y), int(rect.x + rect.width - pad_x), int(y), ROW_DIVIDER_COLOR)
-      gui_label(rl.Rectangle(rect.x + pad_x, y, label_w, row_h), label, 42,
-                LABEL_MUTED_COLOR, font_weight=FontWeight.MEDIUM, elide_right=True)
+
+      row_value_w = value_w
+      if idx == 0:
+        self._wifi_row_rect = rl.Rectangle(rect.x + pad_x - 12, y + 6, content_w + 24, max(0.0, row_h - 12))
+        if self._open_settings_callback is not None:
+          if self.is_pressed:
+            rl.draw_rectangle_rounded(self._wifi_row_rect, _roundness(self._wifi_row_rect, 16), 8, rl.Color(255, 255, 255, 16))
+          if self._chevron is not None and self._chevron.width > 0:
+            chev_x = rect.x + rect.width - pad_x - self._chevron.width
+            chev_y = y + (row_h - self._chevron.height) / 2
+            rl.draw_texture_ex(self._chevron, rl.Vector2(chev_x, chev_y), 0.0, 1.0, rl.Color(255, 255, 255, 140))
+            row_value_w = max(0.0, value_w - self._chevron.width - 12)
+
+      if idx == 1 and self._free_pct is not None:
+        gui_label(rl.Rectangle(rect.x + pad_x, y + max(0.0, row_h * 0.14), label_w, row_h * 0.54), label, 42,
+                  LABEL_MUTED_COLOR, font_weight=FontWeight.MEDIUM, elide_right=True)
+        bar_w = min(160.0, label_w)
+        bar = rl.Rectangle(rect.x + pad_x, y + row_h * 0.72, bar_w, 8)
+        rl.draw_rectangle_rounded(bar, 1.0, 6, rl.Color(55, 62, 74, 255))
+        fill_color = rl.Color(91, 162, 255, 255) if primary_color == rl.WHITE else primary_color
+        fill_w = bar_w * (self._free_pct / 100.0)
+        if fill_w > 0:
+          rl.draw_rectangle_rounded(rl.Rectangle(bar.x, bar.y, fill_w, bar.height), 1.0, 6, fill_color)
+      else:
+        gui_label(rl.Rectangle(rect.x + pad_x, y, label_w, row_h), label, 42,
+                  LABEL_MUTED_COLOR, font_weight=FontWeight.MEDIUM, elide_right=True)
 
       primary_size = 48 if idx < 2 else 44
       if subline:
         block_h = 54 + 44
         top_y = y + max(0.0, (row_h - block_h) / 2)
-        gui_label(rl.Rectangle(value_x, top_y, value_w, 54), primary, primary_size,
+        gui_label(rl.Rectangle(value_x, top_y, row_value_w, 54), primary, primary_size,
                   primary_color, font_weight=FontWeight.MEDIUM, alignment=TextAlignment.RIGHT, elide_right=True)
         sub_size = 40 if idx == 0 else 38
-        gui_label(rl.Rectangle(value_x, top_y + 54, value_w, 44), subline, sub_size,
+        gui_label(rl.Rectangle(value_x, top_y + 54, row_value_w, 44), subline, sub_size,
                   subline_color, font_weight=FontWeight.NORMAL, alignment=TextAlignment.RIGHT, elide_right=True)
       else:
-        gui_label(rl.Rectangle(value_x, y, value_w, row_h), primary, primary_size,
+        gui_label(rl.Rectangle(value_x, y, row_value_w, row_h), primary, primary_size,
                   primary_color, font_weight=FontWeight.MEDIUM, alignment=TextAlignment.RIGHT, elide_right=True)
 
 

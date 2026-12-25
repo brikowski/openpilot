@@ -33,13 +33,15 @@ class FontSizes:
 class Colors:
   WHITE = rl.WHITE
   DISENGAGED = rl.Color(145, 155, 149, 255)
-  OVERRIDE = rl.Color(145, 155, 149, 255)  # Added
+  OVERRIDE = rl.Color(91, 186, 255, 255)
   ENGAGED = rl.Color(128, 216, 166, 255)
   GREY = rl.Color(166, 166, 166, 255)
   DARK_GREY = rl.Color(114, 114, 114, 255)
   BLACK_TRANSLUCENT = rl.Color(0, 0, 0, 166)
   WHITE_TRANSLUCENT = rl.Color(255, 255, 255, 200)
   BORDER_TRANSLUCENT = rl.Color(255, 255, 255, 75)
+  BORDER_ENGAGED = rl.Color(128, 216, 166, 210)
+  BORDER_OVERRIDE = rl.Color(91, 186, 255, 210)
   HEADER_GRADIENT_START = rl.Color(0, 0, 0, 114)
   HEADER_GRADIENT_END = rl.BLANK
 
@@ -112,7 +114,13 @@ class HudRenderer(Widget):
 
     set_speed_rect = rl.Rectangle(x, y, set_speed_width, UI_CONFIG.set_speed_height)
     rl.draw_rectangle_rounded(set_speed_rect, 0.35, 10, COLORS.BLACK_TRANSLUCENT)
-    rl.draw_rectangle_rounded_lines_ex(set_speed_rect, 0.35, 10, 6, COLORS.BORDER_TRANSLUCENT)
+    border_color = COLORS.BORDER_TRANSLUCENT
+    if self.is_cruise_set:
+      if ui_state.status == UIStatus.ENGAGED:
+        border_color = COLORS.BORDER_ENGAGED
+      elif ui_state.status == UIStatus.OVERRIDE:
+        border_color = COLORS.BORDER_OVERRIDE
+    rl.draw_rectangle_rounded_lines_ex(set_speed_rect, 0.35, 10, 6, border_color)
 
     max_color = COLORS.GREY
     set_speed_color = COLORS.DARK_GREY

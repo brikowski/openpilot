@@ -15,7 +15,7 @@ SIDEBAR_WIDTH = 300
 METRIC_HEIGHT = 126
 METRIC_WIDTH = 240
 METRIC_MARGIN = 30
-FONT_SIZE = 35
+FONT_SIZE = 38
 
 SETTINGS_BTN = rl.Rectangle(50, 35, 200, 117)
 NETWORK_BTN = rl.Rectangle(10, 170, 280, 140)
@@ -201,11 +201,18 @@ class Sidebar(Widget):
   def _draw_network_indicator(self, rect: rl.Rectangle):
     mouse_pos = rl.get_mouse_position()
     mouse_down = self.is_pressed and rl.is_mouse_button_down(rl.MouseButton.MOUSE_BUTTON_LEFT)
+    tappable = (not ui_state.started or ui_state.parked) and self._on_network_click is not None
     network_pressed = (
-      (not ui_state.started or ui_state.parked) and self._on_network_click is not None and mouse_down and
+      tappable and mouse_down and
       rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), NETWORK_BTN)
     )
     active_color = Colors.BUTTON_PRESSED if network_pressed else Colors.WHITE
+
+    if tappable:
+      card = rl.Rectangle(rect.x + METRIC_MARGIN, rect.y + 174, METRIC_WIDTH, 134)
+      fill = rl.Color(52, 58, 70, 255) if network_pressed else rl.Color(30, 34, 42, 255)
+      rl.draw_rectangle_rounded(card, 0.22, 10, fill)
+      rl.draw_rectangle_rounded_lines_ex(card, 0.22, 10, 2, rl.Color(255, 255, 255, 48))
 
     # Signal strength dots
     x_start = rect.x + 58

@@ -8,6 +8,9 @@ from openpilot.system.ui.lib.polygon import draw_polygon
 STOP_SPEED = 1.0  # m/s, planned speed that counts as stopping
 STOP_APPEAR_DISTANCE = (6.0, 65.0)  # m
 STOP_LEAD_MARGIN = 15.0  # m, a lead this close past the stop is what it's stopping for
+STOP_MAX_LATERAL_OFFSET = 3.5  # m, suppress false stop bars on sharp low-speed turns
+STOP_FADE_NEAR = 4.0  # m, start close-range fade-out
+STOP_FADE_MIN = 1.5  # m, fully faded out right under the hood
 LANE_EDGES = (-1.8, 1.8)  # m, fallback 3.6 m lane width when lane lines are weak
 LANE_LINE_PROB = 0.5
 
@@ -25,7 +28,13 @@ def get_planned_stop_distance(model) -> float | None:
   if not stopped.size:
     return None
   i = int(stopped[0])
-  return 0.0 if i == 0 else float(np.interp(STOP_SPEED, vx[[i, i - 1]], px[[i, i - 1]]))
+  stop_d = 0.0 if i == 0 else float(np.interp(STOP_SPEED, vx[[i, i - 1]], px[[i, i - 1]]))
+  py = getattr(model.position, "y", None)
+  if py is not None and len(py) == len(px) and len(px) > 0:
+    lateral_offset = abs(float(np.interp(stop_d, px, np.asarray(py, dtype=np.float32))))
+    if lateral_offset > STOP_MAX_LATERAL_OFFSET:
+      return None
+  return stop_d
 
 
 def blend_rgb(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
@@ -119,8 +128,13 @@ class StopBar(LeadBar):
   def draw(self, rect, offset=(0., 0.), color: tuple[int, int, int] | None = None):
     if not len(self.bar) or self.fade_filter.x < 1e-3:
       return
+    near_fade = 1.0 if self.d >= STOP_FADE_NEAR else float(np.clip((self.d - STOP_FADE_MIN) / (STOP_FADE_NEAR - STOP_FADE_MIN), 0.0, 1.0))
+    alpha = self.fade_filter.x * near_fade
+    if alpha < 1e-3:
+      return
     points = self.bar + np.asarray(offset, dtype=np.float32)
-    alpha = self.fade_filter.x
     rgb = blend_rgb(self.AMBER_RGB, self.RED_RGB, self.certainty_filter.x) if color is None else color
+    trim = np.array([[0., -2.5], [0., 2.5], [0., 2.5], [0., -2.5]], dtype=np.float32) * (rect.height / 1080.0)
     draw_polygon(rect, points + [0., rect.height / 110], rl.Color(0, 0, 0, int(255 * 0.45 * alpha)))
+    draw_polygon(rect, points + trim, rl.Color(255, 255, 255, int(210 * alpha)))
     draw_polygon(rect, points, rl.Color(rgb[0], rgb[1], rgb[2], int(255 * alpha)))

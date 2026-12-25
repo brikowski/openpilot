@@ -62,6 +62,7 @@ class HomeLayout(Widget):
 
   def set_open_settings_callback(self, callback):
     self._actions_card.set_open_settings_callback(callback)
+    self._status_card.set_open_settings_callback(callback)
 
   def set_wifi_manager(self, wifi_manager):
     self._status_card.set_wifi_manager(wifi_manager)
@@ -122,17 +123,20 @@ class HomeLayout(Widget):
       self.content_rect.x + left_width + SPACING, self.content_rect.y, RIGHT_COLUMN_WIDTH, column_height
     )
 
+    pill_h = HEADER_HEIGHT - 10
+    pill_y = self.header_rect.y + (self.header_rect.height - pill_h) // 2
     notif_x = self.header_rect.x
-    self._longitudinal_mode.set_position(notif_x, self.header_rect.y + 5)
+    self._longitudinal_mode.set_position(notif_x, pill_y)
     if self._longitudinal_mode.is_visible:
       notif_x += self._longitudinal_mode.rect.width + SPACING
 
     self.update_notif_rect.x = notif_x
-    self.update_notif_rect.y = self.header_rect.y + (self.header_rect.height - 60) // 2
+    self.update_notif_rect.y = pill_y
 
-    notif_x += 220 if self.update_available else 0
+    if self.update_available:
+      notif_x += self.update_notif_rect.width + SPACING
     self.alert_notif_rect.x = notif_x
-    self.alert_notif_rect.y = self.header_rect.y + (self.header_rect.height - 60) // 2
+    self.alert_notif_rect.y = pill_y
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
     super()._handle_mouse_release(mouse_pos)
@@ -152,11 +156,12 @@ class HomeLayout(Widget):
 
     # Update notification button
     if self.update_available:
-      version_text_width -= self.update_notif_rect.width
+      version_text_width -= self.update_notif_rect.width + SPACING
 
       # Highlight if currently viewing updates
-      highlight_color = rl.Color(75, 95, 255, 255) if self.current_state == HomeLayoutState.UPDATE else rl.Color(54, 77, 239, 255)
+      highlight_color = rl.Color(75, 95, 255, 255) if self.current_state == HomeLayoutState.UPDATE else rl.Color(52, 82, 208, 255)
       rl.draw_rectangle_rounded(self.update_notif_rect, 0.3, 10, highlight_color)
+      rl.draw_rectangle_rounded_lines_ex(self.update_notif_rect, 0.3, 10, 2, rl.Color(120, 150, 255, 110))
 
       text = tr("UPDATE")
       text_size = measure_text_cached(font, text, HEAD_BUTTON_FONT_SIZE)
@@ -166,11 +171,12 @@ class HomeLayout(Widget):
 
     # Alert notification button
     if self.alert_count > 0:
-      version_text_width -= self.alert_notif_rect.width
+      version_text_width -= self.alert_notif_rect.width + SPACING
 
       # Highlight if currently viewing alerts
-      highlight_color = rl.Color(255, 70, 70, 255) if self.current_state == HomeLayoutState.ALERTS else rl.Color(226, 44, 44, 255)
+      highlight_color = rl.Color(214, 58, 62, 255) if self.current_state == HomeLayoutState.ALERTS else rl.Color(178, 44, 48, 255)
       rl.draw_rectangle_rounded(self.alert_notif_rect, 0.3, 10, highlight_color)
+      rl.draw_rectangle_rounded_lines_ex(self.alert_notif_rect, 0.3, 10, 2, rl.Color(255, 120, 124, 110))
 
       alert_text = trn("{} ALERT", "{} ALERTS", self.alert_count).format(self.alert_count)
       text_size = measure_text_cached(font, alert_text, HEAD_BUTTON_FONT_SIZE)
@@ -179,9 +185,6 @@ class HomeLayout(Widget):
       rl.draw_text_ex(font, alert_text, rl.Vector2(int(text_x), int(text_y)), HEAD_BUTTON_FONT_SIZE, 0, rl.WHITE)
 
     # Version text (right aligned)
-    if self.update_available or self.alert_count > 0:
-      version_text_width -= SPACING * 1.5
-
     version_rect = rl.Rectangle(self.header_rect.x + self.header_rect.width - version_text_width, self.header_rect.y,
                                 version_text_width, self.header_rect.height)
     gui_label(version_rect, self._version_text, 48, rl.WHITE, alignment=TextAlignment.RIGHT)

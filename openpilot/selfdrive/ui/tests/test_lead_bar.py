@@ -124,8 +124,9 @@ def test_stop_bar_projects_lane_wide_amber_to_red_and_hides_behind_lead(monkeypa
   draws = []
   monkeypatch.setattr(lead_bar, 'draw_polygon', lambda r, pts, c: draws.append((pts, c)) if len(pts) else None)
   stop.draw(rect)
-  assert len(draws) == 2
-  assert len(draws[-1][0]) == 4 and np.isfinite(draws[-1][0]).all()
+  assert len(draws) == 3  # drop shadow, white stop-line trim, vivid amber/red core
+  assert all(len(pts) == 4 and np.isfinite(pts).all() for pts, _ in draws)
+  assert (draws[1][1].r, draws[1][1].g, draws[1][1].b) == (255, 255, 255)
   amber_color = draws[-1][1]
   assert amber_color.r == 255 and amber_color.g > 100 and amber_color.a > 0
 
@@ -168,3 +169,103 @@ def test_lead_bar_tints_warm_when_braking_for_stopped_lead_and_stays_white_cruis
   draws.clear()
   lb.draw(rect)
   assert draws[-1].r == 255 and draws[-1].g < 150 and draws[-1].b < 150
+
+
+def test_stop_bar_suppresses_sharp_turns_and_fades_close_range(monkeypatch, tmp_path):
+  import raylib_nb as rl
+  from openpilot.selfdrive.ui.onroad import lead_bar
+
+  monkeypatch.setenv('PARAMS_ROOT', str(tmp_path / 'params'))
+  monkeypatch.setenv('SCALE', '1')
+
+  straight = SimpleNamespace(
+    velocity=SimpleNamespace(x=[12.0, 6.0, 0.2]),
+    position=SimpleNamespace(x=[0.0, 15.0, 30.0], y=[0.0, 0.2, 0.5]),
+  )
+  sharp_turn = SimpleNamespace(
+    velocity=SimpleNamespace(x=[12.0, 6.0, 0.2]),
+    position=SimpleNamespace(x=[0.0, 15.0, 30.0], y=[0.0, 2.5, 6.0]),
+  )
+  assert lead_bar.get_planned_stop_distance(straight) is not None
+  assert lead_bar.get_planned_stop_distance(sharp_turn) is None
+
+  stop = lead_bar.StopBar()
+  stop.fade_filter.x = 0.95
+  stop.bar = np.array([[100, 500], [100, 520], [300, 520], [300, 500]], dtype=np.float32)
+  draws = []
+  monkeypatch.setattr(lead_bar, 'draw_polygon', lambda r, pts, c: draws.append(c))
+  rect = rl.Rectangle(0, 0, 2160, 1080)
+
+  stop.d = 10.0
+  stop.draw(rect)
+  far_alpha = draws[-1].a
+
+  draws.clear()
+  stop.d = 2.5
+  stop.draw(rect)
+  near_alpha = draws[-1].a
+  assert 0 < near_alpha < far_alpha
+
+  draws.clear()
+  stop.d = 1.0
+  stop.draw(rect)
+  assert not draws
+
+
+def test_lane_lines_road_edges_path_authority_and_hud_override(monkeypatch, tmp_path):
+  import raylib_nb as rl
+  from openpilot.selfdrive.ui.onroad import hud_renderer, model_renderer
+  from openpilot.selfdrive.ui.ui_state import UIStatus
+
+  monkeypatch.setenv('PARAMS_ROOT', str(tmp_path / 'params'))
+  monkeypatch.setenv('SCALE', '1')
+
+  mr = model_renderer.ModelRenderer()
+  assert mr.LANE_LINE_WIDTHS[1] > mr.LANE_LINE_WIDTHS[0]
+  assert mr.LANE_LINE_WIDTHS[2] > mr.LANE_LINE_WIDTHS[3]
+  mr._rect = rl.Rectangle(0, 0, 2160, 1080)
+  poly = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float32)
+  for ll in mr._lane_lines:
+    ll.projected_points = poly
+  for re_line in mr._road_edges:
+    re_line.projected_points = poly
+  mr._lane_line_probs = np.array([1.0, 1.0, 1.0, 1.0], dtype=np.float32)
+  mr._road_edge_stds = np.array([0.0, 0.0], dtype=np.float32)
+
+  calls = []
+  monkeypatch.setattr(model_renderer, 'draw_polygon', lambda r, pts, color=None, gradient=None: calls.append((color, gradient)))
+  mr._draw_lane_lines()
+  outer_a, ego_a, edge_color = calls[0][0].a, calls[1][0].a, calls[4][0]
+  assert ego_a > outer_a
+  # Road edges use muted coral rather than pure stop/brake alarm red.
+  assert edge_color.g > 50 and edge_color.r > edge_color.g
+
+  mr._path.projected_points = poly
+  for status, expected in [
+    (UIStatus.DISENGAGED, model_renderer.DISENGAGED_PATH_GRADIENT),
+    (UIStatus.OVERRIDE, model_renderer.OVERRIDE_PATH_GRADIENT),
+  ]:
+    calls.clear()
+    monkeypatch.setattr(model_renderer.ui_state, 'status', status, raising=False)
+    mr._draw_path()
+    assert calls[-1][1] is expected
+
+  monkeypatch.setattr(hud_renderer.gui_app, 'font', lambda *a: rl.Font())
+  monkeypatch.setattr(hud_renderer, 'measure_text_cached', lambda *a: SimpleNamespace(x=40, y=40))
+  borders = []
+  monkeypatch.setattr(hud_renderer.rl, 'draw_rectangle_rounded', lambda *a: None)
+  monkeypatch.setattr(hud_renderer.rl, 'draw_rectangle_rounded_lines_ex', lambda *a: borders.append(a[-1]))
+  monkeypatch.setattr(hud_renderer.rl, 'draw_text_ex', lambda *a: None)
+  hud = hud_renderer.HudRenderer()
+  hud.is_cruise_set = True
+  hud.set_speed = 65
+  for status, expected in [
+    (UIStatus.ENGAGED, hud_renderer.COLORS.BORDER_ENGAGED),
+    (UIStatus.OVERRIDE, hud_renderer.COLORS.BORDER_OVERRIDE),
+    (UIStatus.DISENGAGED, hud_renderer.COLORS.BORDER_TRANSLUCENT),
+  ]:
+    borders.clear()
+    monkeypatch.setattr(hud_renderer.ui_state, 'status', status, raising=False)
+    hud._draw_set_speed(rl.Rectangle(0, 0, 2160, 1080))
+    assert borders[-1] == expected
+  assert hud_renderer.COLORS.OVERRIDE != hud_renderer.COLORS.DISENGAGED

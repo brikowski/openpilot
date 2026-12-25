@@ -3,26 +3,32 @@ from types import SimpleNamespace
 import raylib_nb as rl
 import pytest
 
-from openpilot.selfdrive.ui.display_wake import DISPLAY_TIMEOUT
+from openpilot.selfdrive.ui.display_wake import OFFROAD_DISPLAY_TIMEOUT
+from openpilot.selfdrive.ui.layouts.screensaver import IDLE_TIMEOUT
 from openpilot.selfdrive.ui.tests.test_display_wake import backlight as backlight, display as display
 
 
-def test_animation_uses_masked_tire_textures_and_clockwise_rotation(monkeypatch, tmp_path):
-  import numpy as np
+def test_animation_uses_layered_textures_planted_wheels_and_clockwise_rotation(monkeypatch, tmp_path):
+  import math
 
   monkeypatch.setenv('PARAMS_ROOT', str(tmp_path / 'params'))
   monkeypatch.setenv('SCALE', '1')
   from openpilot.system.ui.widgets import odyssey
 
-  monkeypatch.setattr(odyssey.gui_app, 'texture', lambda _: SimpleNamespace(width=1774, height=887))
-  pixels = np.full((887, 1774, 4), 255, dtype=np.uint8)
-  image = SimpleNamespace(width=1774, height=887, to_bytes=lambda _: pixels.tobytes())
-  monkeypatch.setattr(odyssey.gui_app, '_load_image_from_path', lambda _: image)
-  for name in ('gen_texture_mipmaps', 'set_texture_filter', 'begin_scissor_mode', 'end_scissor_mode', 'unload_image'):
+  loaded = []
+  textures = {
+    'images/odyssey_sport.png': SimpleNamespace(width=1774, height=887),
+    'images/odyssey_wheel.png': SimpleNamespace(width=320, height=320),
+  }
+
+  def load_texture(path):
+    loaded.append(path)
+    return textures[path]
+
+  monkeypatch.setattr(odyssey.gui_app, 'texture', load_texture)
+  for name in ('begin_scissor_mode', 'end_scissor_mode', 'draw_rectangle_gradient_h', 'draw_circle', 'draw_circle_gradient'):
     monkeypatch.setattr(odyssey.rl, name, lambda *_: None)
-  monkeypatch.setattr(odyssey.rl, 'load_texture_from_image', lambda _: object())
-  monkeypatch.setattr(odyssey, 'time', SimpleNamespace(monotonic=lambda: 1.0))
-  colors, rotations, wheels = [], [], []
+  colors = []
 
   def draw(*args):
     color = args[-1]
@@ -31,17 +37,60 @@ def test_animation_uses_masked_tire_textures_and_clockwise_rotation(monkeypatch,
 
   monkeypatch.setattr(odyssey.rl, 'draw_rectangle_rounded', draw)
   monkeypatch.setattr(odyssey.rl, 'draw_rectangle_rec', draw)
-  monkeypatch.setattr(odyssey.rl, 'draw_texture_pro', lambda *args: rotations.append(args[-2]))
-  monkeypatch.setattr(odyssey.rl, 'update_texture', lambda _, data: wheels.append(data))
+
+  draws = []
+  monkeypatch.setattr(
+    odyssey.rl, 'draw_texture_pro',
+    lambda tex, src, dst, origin, rot, tint: draws.append((tex, dst.y, rot, tint)),
+  )
+
   animation = odyssey.OdysseyAnimation()
+  assert loaded == ['images/odyssey_sport.png', 'images/odyssey_wheel.png']
+
+  monkeypatch.setattr(odyssey, 'time', SimpleNamespace(monotonic=lambda: 0.25))
   animation.render(rl.Rectangle(0, 0, 640, 320))
+  first = list(draws)
+  draws.clear()
+
+  monkeypatch.setattr(odyssey, 'time', SimpleNamespace(monotonic=lambda: 1.0))
+  animation.render(rl.Rectangle(0, 0, 640, 320))
+  second = list(draws)
+
   assert colors
-  assert rotations == pytest.approx([0, np.degrees(420 / 160), np.degrees(420 / 160)])
-  assert len(wheels) == 2
-  for wheel in wheels:
-    assert wheel.shape == (312, 324, 4)
-    assert wheel[0, 0, 3] == 0
-    assert wheel[156, 162, 3] == 255
+  assert len(first) == 3 and len(second) == 3
+  # Wheels are drawn before the body so fender arches frame the top of the tires.
+  assert first[0][0] is textures['images/odyssey_wheel.png']
+  assert first[1][0] is textures['images/odyssey_wheel.png']
+  assert first[2][0] is textures['images/odyssey_sport.png']
+  # Wheels stay vertically planted across frames while the body suspends gently.
+  assert first[0][1] == pytest.approx(second[0][1])
+  assert first[1][1] == pytest.approx(second[1][1])
+  assert first[2][1] != pytest.approx(second[2][1])
+  expected_angle = math.degrees((1.0 * odyssey.ROAD_SPEED) / odyssey.WHEEL_RADIUS) % 360.0
+  assert [d[2] for d in second] == pytest.approx([expected_angle, expected_angle, 0.0])
+  assert second[2][3] == rl.WHITE
+
+  draws.clear()
+  saver_anim = odyssey.OdysseyAnimation(screensaver=True)
+  saver_anim.render(rl.Rectangle(0, 0, 640, 320))
+  assert draws[2][3].r < 255 and draws[2][3].g < 255 and draws[2][3].b < 255
+
+
+def test_odyssey_assets_integrity():
+  import numpy as np
+  from PIL import Image
+  from openpilot.system.ui.lib.application import ASSETS_DIR
+
+  body = np.array(Image.open(ASSETS_DIR / 'images/odyssey_sport.png').convert('RGBA'))
+  wheel = np.array(Image.open(ASSETS_DIR / 'images/odyssey_wheel.png').convert('RGBA'))
+  assert body.shape == (887, 1774, 4)
+  assert wheel.shape == (320, 320, 4)
+  assert wheel[0, 0, 3] == 0
+  assert wheel[160, 160, 3] == 255
+  yy, xx = np.mgrid[:320, :320]
+  r = np.hypot((xx + 0.5) - 160.0, (yy + 0.5) - 160.0)
+  outer_ring = (r >= 156.0 * 0.85) & (wheel[..., 3] > 20)
+  assert int((wheel[outer_ring, :3].mean(axis=-1) > 100.0).sum()) == 0
 
 
 @pytest.fixture
@@ -53,8 +102,12 @@ def screen(monkeypatch, tmp_path):
   from openpilot.system.ui.widgets import Widget
 
   class Menu(Widget):
+    def __init__(self, *args, **kwargs):
+      super().__init__()
+      self.rendered_rects = []
+
     def _render(self, rect):
-      pass
+      self.rendered_rects.append(rect)
 
   app = module.gui_app
   monkeypatch.setattr(app, '_nav_stack', [])
@@ -90,22 +143,38 @@ def advance(screen, now, events=()):
     tick()
 
 
-def test_menu_enters_after_ten_seconds_and_stays_active(screen):
-  advance(screen, 9.999)
+def test_screensaver_drifts_within_display_bounds(screen):
+  bounds = rl.Rectangle(0, 0, 2160, 1080)
+  positions = []
+  for timestamp in (0.0, 12.0, 24.0):
+    screen.now[0] = timestamp
+    screen.saver.render(bounds)
+    rect = screen.saver._animation.rendered_rects[-1]
+    assert rect.x >= bounds.x
+    assert rect.y >= bounds.y
+    assert rect.x + rect.width <= bounds.x + bounds.width
+    assert rect.y + rect.height <= bounds.y + bounds.height
+    positions.append((round(rect.x, 1), round(rect.y, 1)))
+  assert len(set(positions)) == 3
+
+
+def test_menu_enters_after_idle_timeout_and_stays_active(screen):
+  assert IDLE_TIMEOUT == 30.0
+  advance(screen, IDLE_TIMEOUT - 0.001)
   assert screen.app.get_active_widget() is screen.menu
-  advance(screen, 10)
+  advance(screen, IDLE_TIMEOUT)
   assert screen.app.get_active_widget() is screen.saver
   advance(screen, 3600)
   assert screen.app.get_active_widget() is screen.saver
 
 
 def test_touch_hold_and_release_restart_the_idle_countdown(screen):
-  for now, event in [(9, touch(down=True, press=True)), (100, touch(down=True)), (101, touch(release=True))]:
+  for now, event in [(IDLE_TIMEOUT - 1, touch(down=True, press=True)), (100, touch(down=True)), (101, touch(release=True))]:
     advance(screen, now, [event])
     assert screen.app.get_active_widget() is screen.menu
-  advance(screen, 110.999)
+  advance(screen, 101 + IDLE_TIMEOUT - 0.001)
   assert screen.app.get_active_widget() is screen.menu
-  advance(screen, 111)
+  advance(screen, 101 + IDLE_TIMEOUT)
   assert screen.app.get_active_widget() is screen.saver
 
 
@@ -115,94 +184,95 @@ def test_waking_press_is_consumed_and_returns_to_the_same_menu(screen, layers, s
   clicks = []
   screen.settings.set_click_callback(lambda: clicks.append('clicked'))
   screen.app.push_widget(screen.settings)
-  advance(screen, 10)
+  advance(screen, IDLE_TIMEOUT)
   rect = rl.Rectangle(0, 0, 2160, 1080)
 
   def render():
     for widget in screen.app._nav_stack[-layers:]:
       widget.render(rect)
 
-  advance(screen, 11, [touch(down=True, press=True, slot=slot)])
+  advance(screen, IDLE_TIMEOUT + 1, [touch(down=True, press=True, slot=slot)])
   render()
   assert screen.app.get_active_widget() is screen.settings
-  advance(screen, 12, [touch(release=True, slot=slot)])
+  advance(screen, IDLE_TIMEOUT + 2, [touch(release=True, slot=slot)])
   render()
   assert not clicks
-  advance(screen, 21.999)
+  advance(screen, IDLE_TIMEOUT + 2 + IDLE_TIMEOUT - 0.001)
   assert screen.app.get_active_widget() is screen.settings
-  advance(screen, 22)
+  advance(screen, IDLE_TIMEOUT + 2 + IDLE_TIMEOUT)
   assert screen.app.get_active_widget() is screen.saver
 
   # A subsequent deliberate menu tap works normally.
-  advance(screen, 23, [touch(down=True, press=True)])
+  base = IDLE_TIMEOUT + 2 + IDLE_TIMEOUT
+  advance(screen, base + 1, [touch(down=True, press=True)])
   render()
-  advance(screen, 24, [touch(release=True)])
+  advance(screen, base + 2, [touch(release=True)])
   render()
-  advance(screen, 25, [touch(down=True, press=True)])
+  advance(screen, base + 3, [touch(down=True, press=True)])
   render()
-  advance(screen, 26, [touch(release=True)])
+  advance(screen, base + 4, [touch(release=True)])
   render()
   assert clicks == ['clicked']
 
 
 def test_onroad_immediately_removes_screensaver_and_cannot_reenter(screen):
-  advance(screen, 10)
+  advance(screen, IDLE_TIMEOUT)
   screen.state.started = True
-  advance(screen, 10.01)
+  advance(screen, IDLE_TIMEOUT + 0.01)
   assert screen.app.get_active_widget() is screen.menu
   advance(screen, 100)
   assert screen.app.get_active_widget() is screen.menu
   screen.state.started = False
   advance(screen, 101)
-  advance(screen, 110.999)
+  advance(screen, 101 + IDLE_TIMEOUT - 0.001)
   assert screen.app.get_active_widget() is screen.menu
-  advance(screen, 111)
+  advance(screen, 101 + IDLE_TIMEOUT)
   assert screen.app.get_active_widget() is screen.saver
 
 
-def test_onroad_park_uses_ten_seconds_from_confirmation_and_resets_after_touch(screen):
+def test_onroad_park_uses_idle_timeout_from_confirmation_and_resets_after_touch(screen):
   screen.state.started = True
   advance(screen, 100)
   screen.state.parked = True
   advance(screen, 101)
-  advance(screen, 110.999)
+  advance(screen, 101 + IDLE_TIMEOUT - 0.001)
   assert screen.app.get_active_widget() is screen.menu
-  advance(screen, 111)
+  advance(screen, 101 + IDLE_TIMEOUT)
   assert screen.app.get_active_widget() is screen.saver
-  advance(screen, 112, [touch(down=True, press=True)])
+  advance(screen, 101 + IDLE_TIMEOUT + 1, [touch(down=True, press=True)])
   screen.saver._handle_mouse_press(None)
-  advance(screen, 113, [touch(release=True)])
-  advance(screen, 122.999)
+  advance(screen, 101 + IDLE_TIMEOUT + 2, [touch(release=True)])
+  advance(screen, 101 + 2 * IDLE_TIMEOUT + 2 - 0.001)
   assert screen.app.get_active_widget() is screen.menu
-  advance(screen, 123)
+  advance(screen, 101 + 2 * IDLE_TIMEOUT + 2)
   assert screen.app.get_active_widget() is screen.saver
 
 
 def test_losing_park_confirmation_removes_screensaver_immediately(screen):
   screen.state.started = screen.state.parked = True
   advance(screen, 0)
-  advance(screen, 10)
+  advance(screen, IDLE_TIMEOUT)
   assert screen.app.get_active_widget() is screen.saver
   screen.state.parked = False
-  advance(screen, 10.01)
+  advance(screen, IDLE_TIMEOUT + 0.01)
   assert screen.app.get_active_widget() is screen.menu
 
 
-def test_onroad_alert_exits_screensaver_and_restarts_ten_seconds_after_clear(screen):
+def test_onroad_alert_exits_screensaver_and_restarts_idle_timeout_after_clear(screen):
   screen.state.started = screen.state.parked = True
   advance(screen, 0)
-  advance(screen, 10)
+  advance(screen, IDLE_TIMEOUT)
   assert screen.app.get_active_widget() is screen.saver
   screen.alert[0] = object()
-  advance(screen, 11)
+  advance(screen, IDLE_TIMEOUT + 1)
   assert screen.app.get_active_widget() is screen.menu
   advance(screen, 100)
   assert screen.app.get_active_widget() is screen.menu
   screen.alert[0] = None
   advance(screen, 101)
-  advance(screen, 110.999)
+  advance(screen, 101 + IDLE_TIMEOUT - 0.001)
   assert screen.app.get_active_widget() is screen.menu
-  advance(screen, 111)
+  advance(screen, 101 + IDLE_TIMEOUT)
   assert screen.app.get_active_widget() is screen.saver
 
 
@@ -211,25 +281,25 @@ def test_onboarding_or_modal_is_not_covered(screen):
   advance(screen, 100)
   assert screen.app.get_active_widget() is screen.dialog
   screen.app.pop_widget()
-  advance(screen, 109.999)
+  advance(screen, 100 + IDLE_TIMEOUT - 0.001)
   assert screen.app.get_active_widget() is screen.menu
-  advance(screen, 110)
+  advance(screen, 100 + IDLE_TIMEOUT)
   assert screen.app.get_active_widget() is screen.saver
 
 
-def test_new_offroad_alert_reveals_menu_for_another_ten_seconds(screen):
-  advance(screen, 10)
+def test_new_offroad_alert_reveals_menu_for_another_idle_timeout(screen):
+  advance(screen, IDLE_TIMEOUT)
   screen.device.offroad_alerts = frozenset({'UpdateAvailable'})
-  advance(screen, 11)
+  advance(screen, IDLE_TIMEOUT + 1)
   assert screen.app.get_active_widget() is screen.menu
-  advance(screen, 20.999)
+  advance(screen, 2 * IDLE_TIMEOUT + 1 - 0.001)
   assert screen.app.get_active_widget() is screen.menu
-  advance(screen, 21)
+  advance(screen, 2 * IDLE_TIMEOUT + 1)
   assert screen.app.get_active_widget() is screen.saver
 
 
 @pytest.mark.parametrize('parked', [False, True])
-def test_screensaver_does_not_extend_the_one_minute_display_deadline(display, backlight, screen, monkeypatch, parked):
+def test_screensaver_does_not_extend_the_offroad_display_deadline(display, backlight, screen, monkeypatch, parked):
   from openpilot.selfdrive.ui.layouts import screensaver as module
   from openpilot.selfdrive.ui.ui_state import car
 
@@ -240,16 +310,16 @@ def test_screensaver_does_not_extend_the_one_minute_display_deadline(display, ba
   monkeypatch.setattr(module, 'ui_state', state)
   monkeypatch.setattr(module, 'device', device)
   device.update()
-  for timestamp in (0, 10, 30, 59, 60, 61, 62, 100):
+  for timestamp in (0, 29, 30, 60, 89, 90, 91, 92, 120):
     now[0] = timestamp
     advance(screen, timestamp)
     device.update()
-    assert device._wake_policy.deadline == DISPLAY_TIMEOUT
-    assert device.awake == (timestamp < DISPLAY_TIMEOUT + 2)
-    if timestamp >= 10:
+    assert device._wake_policy.deadline == OFFROAD_DISPLAY_TIMEOUT
+    assert device.awake == (timestamp < OFFROAD_DISPLAY_TIMEOUT + 2)
+    if timestamp >= IDLE_TIMEOUT:
       assert screen.app.get_active_widget() is screen.saver
   assert device._brightness_target == 0
-  assert backlight[0] == backlight[1] == [(DISPLAY_TIMEOUT + 2, False)]
+  assert backlight[0] == backlight[1] == [(OFFROAD_DISPLAY_TIMEOUT + 2, False)]
 
 
 @pytest.mark.parametrize('fault', ['drive', 'neutral', 'reverse', 'unknown', 'moving', 'can_invalid', 'stale', 'invalid', 'previous_drive'])
@@ -279,21 +349,21 @@ def test_park_wakes_sleeping_display_then_times_out_again(display, backlight):
   from openpilot.selfdrive.ui.ui_state import car
   state, device, now = display
   device.update()
-  now[0] = DISPLAY_TIMEOUT + 3
+  now[0] = 63
   device.update()
   assert not device.awake
   state.sm['carState'].gearShifter = car.CarState.GearShifter.park
   state.sm['carState'].standstill = True
   device.update()
   assert device.awake and device._brightness_target > 0
-  assert device._wake_policy.deadline == now[0] + DISPLAY_TIMEOUT
-  now[0] += DISPLAY_TIMEOUT + 3
+  assert device._wake_policy.deadline == now[0] + OFFROAD_DISPLAY_TIMEOUT
+  now[0] += OFFROAD_DISPLAY_TIMEOUT + 3
   device.update()
   assert not device.awake and device._brightness_target == 0
   state.sm['carState'].gearShifter = car.CarState.GearShifter.drive
   device.update()
   assert device.awake
-  assert device._wake_policy.deadline == now[0] + DISPLAY_TIMEOUT
-  now[0] += DISPLAY_TIMEOUT + 3
+  assert device._wake_policy.deadline == now[0] + 60
+  now[0] += 63
   device.update()
   assert not device.awake
