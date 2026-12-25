@@ -215,7 +215,7 @@ printf '%s\n' '$marker'
   rc=$?
   set -e
   printf '%s\n' "$output"
-  if ! printf '%s\n' "$output" | rg -q "$marker"; then
+  if ! printf '%s\n' "$output" | grep -Fq "$marker"; then
     echo "ody-op-test build did not complete; refusing to treat the device as deployed" >&2
     if (( rc == 0 )); then
       return 1
