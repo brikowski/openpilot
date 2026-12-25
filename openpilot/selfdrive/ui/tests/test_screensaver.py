@@ -25,24 +25,62 @@ def test_animation_uses_layered_textures_planted_wheels_and_clockwise_rotation(m
     loaded.append(path)
     return textures[path]
 
-  monkeypatch.setattr(odyssey.gui_app, 'texture', load_texture)
-  for name in ('begin_scissor_mode', 'end_scissor_mode', 'draw_rectangle_gradient_h', 'draw_circle', 'draw_circle_gradient'):
-    monkeypatch.setattr(odyssey.rl, name, lambda *_: None)
+  assert 'center:' in rl.draw_circle_gradient.__doc__
+  assert 'Vector2' in rl.draw_circle_gradient.__doc__
+
+  def is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+  def is_num(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+  def begin_scissor_mode(x, y, width, height):
+    assert is_int(x) and is_int(y) and is_int(width) and is_int(height)
+
+  def end_scissor_mode():
+    pass
+
+  def draw_rectangle_gradient_h(x, y, width, height, left, right):
+    assert is_int(x) and is_int(y) and is_int(width) and is_int(height)
+    assert isinstance(left, rl.Color) and isinstance(right, rl.Color)
+
+  def draw_circle(cx, cy, radius, color):
+    assert is_int(cx) and is_int(cy) and is_num(radius) and isinstance(color, rl.Color)
+
+  gradients = []
+
+  def draw_circle_gradient(center, radius, inner, outer):
+    assert isinstance(center, rl.Vector2)
+    assert is_num(radius)
+    assert isinstance(inner, rl.Color) and isinstance(outer, rl.Color)
+    gradients.append((center, radius, inner, outer))
+
   colors = []
 
-  def draw(*args):
-    color = args[-1]
-    assert isinstance(color, rl.Color)
+  def draw_rectangle_rounded(rec, roundness, segments, color):
+    assert isinstance(rec, rl.Rectangle) and is_num(roundness) and is_int(segments) and isinstance(color, rl.Color)
     colors.append(color)
 
-  monkeypatch.setattr(odyssey.rl, 'draw_rectangle_rounded', draw)
-  monkeypatch.setattr(odyssey.rl, 'draw_rectangle_rec', draw)
+  def draw_rectangle_rec(rec, color):
+    assert isinstance(rec, rl.Rectangle) and isinstance(color, rl.Color)
+    colors.append(color)
 
   draws = []
-  monkeypatch.setattr(
-    odyssey.rl, 'draw_texture_pro',
-    lambda tex, src, dst, origin, rot, tint: draws.append((tex, dst.y, rot, tint)),
-  )
+
+  def draw_texture_pro(tex, src, dst, origin, rot, tint):
+    assert isinstance(src, rl.Rectangle) and isinstance(dst, rl.Rectangle)
+    assert isinstance(origin, rl.Vector2) and is_num(rot) and isinstance(tint, rl.Color)
+    draws.append((tex, dst.y, rot, tint))
+
+  monkeypatch.setattr(odyssey.gui_app, 'texture', load_texture)
+  monkeypatch.setattr(odyssey.rl, 'begin_scissor_mode', begin_scissor_mode)
+  monkeypatch.setattr(odyssey.rl, 'end_scissor_mode', end_scissor_mode)
+  monkeypatch.setattr(odyssey.rl, 'draw_rectangle_gradient_h', draw_rectangle_gradient_h)
+  monkeypatch.setattr(odyssey.rl, 'draw_circle', draw_circle)
+  monkeypatch.setattr(odyssey.rl, 'draw_circle_gradient', draw_circle_gradient)
+  monkeypatch.setattr(odyssey.rl, 'draw_rectangle_rounded', draw_rectangle_rounded)
+  monkeypatch.setattr(odyssey.rl, 'draw_rectangle_rec', draw_rectangle_rec)
+  monkeypatch.setattr(odyssey.rl, 'draw_texture_pro', draw_texture_pro)
 
   animation = odyssey.OdysseyAnimation()
   assert loaded == ['images/odyssey_sport.png', 'images/odyssey_wheel.png']
@@ -50,13 +88,17 @@ def test_animation_uses_layered_textures_planted_wheels_and_clockwise_rotation(m
   monkeypatch.setattr(odyssey, 'time', SimpleNamespace(monotonic=lambda: 0.25))
   animation.render(rl.Rectangle(0, 0, 640, 320))
   first = list(draws)
+  first_gradients = list(gradients)
   draws.clear()
+  gradients.clear()
 
   monkeypatch.setattr(odyssey, 'time', SimpleNamespace(monotonic=lambda: 1.0))
   animation.render(rl.Rectangle(0, 0, 640, 320))
   second = list(draws)
 
   assert colors
+  assert len(first_gradients) == 3
+  assert len(gradients) == 3
   assert len(first) == 3 and len(second) == 3
   # Wheels are drawn before the body so fender arches frame the top of the tires.
   assert first[0][0] is textures['images/odyssey_wheel.png']

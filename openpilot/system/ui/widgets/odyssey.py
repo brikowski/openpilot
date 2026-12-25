@@ -93,14 +93,14 @@ class OdysseyAnimation(Widget):
 
     head_x = rect.x + HEADLIGHT_X * scale
     head_y = car_y + HEADLIGHT_Y * scale
-    rl.draw_circle_gradient(int(head_x + 48.0 * scale), int(head_y + 10.0 * scale), 125.0 * scale,
+    rl.draw_circle_gradient(rl.Vector2(head_x + 48.0 * scale, head_y + 10.0 * scale), 125.0 * scale,
                             rl.Color(230, 240, 255, _scale_alpha(38, dim)), rl.Color(230, 240, 255, 0))
-    rl.draw_circle_gradient(int(head_x), int(head_y), 48.0 * scale,
+    rl.draw_circle_gradient(rl.Vector2(head_x, head_y), 48.0 * scale,
                             rl.Color(248, 250, 255, _scale_alpha(64, dim)), rl.Color(248, 250, 255, 0))
 
     tail_x = rect.x + TAILLIGHT_X * scale
     tail_y = car_y + TAILLIGHT_Y * scale
-    rl.draw_circle_gradient(int(tail_x), int(tail_y), 86.0 * scale,
+    rl.draw_circle_gradient(rl.Vector2(tail_x, tail_y), 86.0 * scale,
                             rl.Color(235, 36, 36, _scale_alpha(68, dim)), rl.Color(235, 36, 36, 0))
 
     # 4. Stationary wheel-well backing, brake rotors & calipers (planted on the road).
