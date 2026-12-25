@@ -107,8 +107,9 @@ Broaden testing when a failure, new change or unresolved concern warrants it.
 - Publish nested development source before its parent gitlink. Verify exact root/child SHAs,
   remote refs and clean state. **Never sync `opendbc` to its own master**: merge only OpenPilot's
   exact upstream pin, or a `car.capnp` mismatch can crash `controlsd` on-road.
-- Saturday at 9:17 PM America/Chicago, the local Antigravity scheduled automation
-  (`Weekly Odyssey Upstream Sync`) merges official OpenPilot `master` and its exact `opendbc` pin
+- Wednesday at 6:00 PM America/Chicago (right before `Odyssey - Wednesday - Control Tuning` at
+  8:00 PM), the local Antigravity scheduled automation (`Odyssey - Wednesday - Upstream Sync`)
+  merges official OpenPilot `master` and its exact `opendbc` pin
   into `ody-op-test` via `.agents/sync_upstream.py`, skips build/test/push when already up to date,
   resolves straightforward conflicts or lint/test fixes when safe (otherwise aborting cleanly and
   reporting), runs `.agents/run_odyssey_ci.sh` lint/test checks (plus local `scons` rebuild as

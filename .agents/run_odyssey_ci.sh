@@ -1,14 +1,31 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PYTHON="${PYTHON:-python3}"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if [[ -z "${PYTHON:-}" ]]; then
+  if [[ -x "$ROOT_DIR/.venv/bin/python" ]]; then
+    PYTHON="$ROOT_DIR/.venv/bin/python"
+  else
+    PYTHON="python3"
+  fi
+fi
+
+if [[ -z "${RUFF:-}" ]]; then
+  if [[ -x "$ROOT_DIR/.venv/bin/ruff" ]]; then
+    RUFF="$ROOT_DIR/.venv/bin/ruff"
+  else
+    RUFF="ruff"
+  fi
+fi
+
 MODE="${1:-test}"
 
 case "$MODE" in
   lint)
     uv lock --check
-    ruff check openpilot opendbc_repo/opendbc/car/honda
-    ruff check .agents
+    "$RUFF" check openpilot opendbc_repo/opendbc/car/honda
+    "$RUFF" check .agents
     ;;
   test)
     "$PYTHON" -m pytest -q \
