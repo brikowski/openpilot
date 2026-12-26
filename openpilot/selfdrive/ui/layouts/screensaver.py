@@ -91,11 +91,11 @@ class Screensaver(Widget):
     if self._upload_status is not None:
       state = self._upload_status['state']
       accent = _accent_color(state, self._upload_status.get('error'))
-      dot_alpha = round(180 * (0.45 + 0.55 * math.sin(elapsed * 4.0))) if state == 'uploading' else 175
+      dot_alpha = max(0, min(255, round(180 * (0.55 + 0.45 * math.sin(elapsed * 4.0))))) if state == 'uploading' else 175
       rl.draw_circle(int(rect.x + rect.width - 42), int(rect.y + rect.height - 42), 8,
                      rl.Color(accent.r, accent.g, accent.b, dot_alpha))
 
     fade_elapsed = elapsed - self._entered_at
     if 0.0 <= fade_elapsed < FADE_IN_DURATION:
-      alpha = round(255 * (1.0 - fade_elapsed / FADE_IN_DURATION))
+      alpha = max(0, min(255, round(255 * (1.0 - fade_elapsed / FADE_IN_DURATION))))
       rl.draw_rectangle_rec(rect, rl.Color(0, 0, 0, alpha))

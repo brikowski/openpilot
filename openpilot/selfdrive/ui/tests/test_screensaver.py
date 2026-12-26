@@ -203,11 +203,20 @@ def test_screensaver_drifts_within_display_bounds(screen):
 
 def test_screensaver_fades_in_and_shows_passive_upload_dot(screen, monkeypatch, tmp_path):
   import json
+  import math
   from openpilot.selfdrive.ui.layouts import screensaver as module
 
   rects, dots = [], []
+
+  def draw_circle(x, y, r, c):
+    assert isinstance(x, int) and not isinstance(x, bool)
+    assert isinstance(y, int) and not isinstance(y, bool)
+    assert isinstance(r, (int, float)) and not isinstance(r, bool)
+    assert isinstance(c, rl.Color)
+    dots.append(c)
+
   monkeypatch.setattr(module.rl, 'draw_rectangle_rec', lambda r, c: rects.append(c))
-  monkeypatch.setattr(module.rl, 'draw_circle', lambda x, y, r, c: dots.append(c))
+  monkeypatch.setattr(module.rl, 'draw_circle', draw_circle)
 
   status_path = tmp_path / 'status.json'
   screen.saver._upload_path = status_path
@@ -231,6 +240,21 @@ def test_screensaver_fades_in_and_shows_passive_upload_dot(screen, monkeypatch, 
   }))
   screen.saver.render(bounds)
   assert len(dots) == 1 and dots[0].g > dots[0].r  # green complete dot
+
+  # Uploading pulse stays strictly within uint8 alpha bounds across a full sine cycle (including trough).
+  dots.clear()
+  t_min = (2 * math.pi * 10 + 1.5 * math.pi) / 4.0
+  t_mid = (2 * math.pi * 10 + 2.0 * math.pi) / 4.0
+  t_max = (2 * math.pi * 10 + 2.5 * math.pi) / 4.0
+  for t in (t_min, (t_min + t_mid) / 2.0, t_mid, (t_mid + t_max) / 2.0, t_max):
+    screen.now[0] = t
+    status_path.write_text(json.dumps({
+      'version': 1, 'updated_at': t, 'state': 'uploading', 'completed': 1, 'total': 3,
+    }))
+    screen.saver.render(bounds)
+  alphas = [dot.a for dot in dots]
+  assert len(alphas) == 5
+  assert 0 < min(alphas) < max(alphas) <= 180
 
 
 def test_menu_enters_after_idle_timeout_and_stays_active(screen):
