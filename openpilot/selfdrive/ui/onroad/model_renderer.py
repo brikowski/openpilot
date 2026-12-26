@@ -3,10 +3,12 @@ import numpy as np
 import raylib_nb as rl
 from dataclasses import dataclass, field
 from openpilot.cereal import log
+from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.onroad.lead_bar import LANE_EDGES, LANE_LINE_PROB, LeadBar, StopBar
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
 from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
+from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.polygon import draw_polygon, Gradient
 from openpilot.system.ui.widgets import Widget
 
@@ -35,6 +37,13 @@ DISENGAGED_PATH_GRADIENT = Gradient(
   stops=[0.0, 0.5, 1.0],
 )
 
+SATURATED_PATH_GRADIENT = Gradient(
+  start=(0.0, 1.0),
+  end=(0.0, 0.0),
+  colors=[rl.Color(255, 178, 46, 145), rl.Color(255, 140, 36, 108), rl.Color(255, 140, 36, 0)],
+  stops=[0.0, 0.5, 1.0],
+)
+
 
 @dataclass
 class ModelPoints:
@@ -52,6 +61,7 @@ class ModelRenderer(Widget):
     self._road_edge_stds = np.zeros(2, dtype=np.float32)
     self._lead_vehicles = [LeadBar(), LeadBar()]
     self._stop_bar = StopBar()
+    self._sat_filter = FirstOrderFilter(0.0, 0.25, 1 / max(gui_app.target_fps, 1))
     self._path_offset_z = HEIGHT_INIT[0]
 
     # Initialize ModelPoints objects
@@ -260,15 +270,41 @@ class ModelRenderer(Widget):
       stops=gradient_stops,
     )
 
+  def _is_steering_saturated(self) -> bool:
+    sm = getattr(ui_state, "sm", None)
+    if sm is None:
+      return False
+    alive = getattr(sm, "alive", {})
+    recv_frame = getattr(sm, "recv_frame", {})
+    if not alive.get("controlsState", False) or recv_frame.get("controlsState", 0) <= getattr(ui_state, "_started_frame", 0):
+      return False
+    lac = getattr(sm["controlsState"], "lateralControlState", None)
+    if lac is None or not hasattr(lac, "which"):
+      return False
+    which = lac.which()
+    return bool(getattr(getattr(lac, which, None), "saturated", False))
+
   def _draw_lane_lines(self):
     """Draw lane lines and road edges"""
+    status = getattr(ui_state, "status", UIStatus.ENGAGED)
+    sm = getattr(ui_state, "sm", None)
+    left_blinker = False
+    right_blinker = False
+    if sm is not None and status in (UIStatus.ENGAGED, UIStatus.OVERRIDE) and getattr(sm, "alive", {}).get("carState", False):
+      cs = sm["carState"]
+      left_blinker = bool(getattr(cs, "leftBlinker", False))
+      right_blinker = bool(getattr(cs, "rightBlinker", False))
+
     for i, lane_line in enumerate(self._lane_lines):
       if lane_line.projected_points.size == 0:
         continue
 
       prob = self._lane_line_probs[i]
       alpha = np.clip(prob, 0.0, 0.85) if i in (1, 2) else np.clip(prob * 0.65, 0.0, 0.45)
-      color = rl.Color(255, 255, 255, int(alpha * 255))
+      if (i == 1 and left_blinker) or (i == 2 and right_blinker):
+        color = rl.Color(91, 198, 255, int(max(alpha, 0.85) * 255))
+      else:
+        color = rl.Color(255, 255, 255, int(alpha * 255))
       draw_polygon(self._rect, lane_line.projected_points, color)
 
     for i, road_edge in enumerate(self._road_edges):
@@ -284,10 +320,17 @@ class ModelRenderer(Widget):
       return
 
     status = getattr(ui_state, "status", UIStatus.ENGAGED)
+    if status == UIStatus.ENGAGED:
+      self._sat_filter.update(1.0 if self._is_steering_saturated() else 0.0)
+    else:
+      self._sat_filter.x = 0.0
+
     if status == UIStatus.DISENGAGED:
       draw_polygon(self._rect, self._path.projected_points, gradient=DISENGAGED_PATH_GRADIENT)
     elif status == UIStatus.OVERRIDE:
       draw_polygon(self._rect, self._path.projected_points, gradient=OVERRIDE_PATH_GRADIENT)
+    elif self._sat_filter.x > 0.35:
+      draw_polygon(self._rect, self._path.projected_points, gradient=SATURATED_PATH_GRADIENT)
     elif not ui_state.has_longitudinal_control:
       draw_polygon(self._rect, self._path.projected_points, gradient=STOCK_PATH_GRADIENT)
     elif len(self._path_gradient.colors) > 1:

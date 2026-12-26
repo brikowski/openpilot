@@ -269,3 +269,96 @@ def test_lane_lines_road_edges_path_authority_and_hud_override(monkeypatch, tmp_
     hud._draw_set_speed(rl.Rectangle(0, 0, 2160, 1080))
     assert borders[-1] == expected
   assert hud_renderer.COLORS.OVERRIDE != hud_renderer.COLORS.DISENGAGED
+
+
+def test_unified_borders_dm_override_alert_borders_speed_shadow_blinker_and_saturation(monkeypatch, tmp_path):
+  import raylib_nb as rl
+  from openpilot.selfdrive.ui.onroad import (
+    alert_renderer,
+    augmented_road_view,
+    driver_state,
+    hud_renderer,
+    model_renderer,
+  )
+  from openpilot.selfdrive.ui.ui_state import UIStatus
+
+  monkeypatch.setenv('PARAMS_ROOT', str(tmp_path / 'params'))
+  monkeypatch.setenv('SCALE', '1')
+
+  # 1. Unified outer border colors (green engaged, cyan/blue override, neutral charcoal disengaged)
+  bc = augmented_road_view.BORDER_COLORS
+  assert bc[UIStatus.ENGAGED].g > bc[UIStatus.ENGAGED].r
+  assert bc[UIStatus.OVERRIDE].b > bc[UIStatus.OVERRIDE].r
+  assert max(bc[UIStatus.DISENGAGED].r, bc[UIStatus.DISENGAGED].g, bc[UIStatus.DISENGAGED].b) < 48
+
+  # 2. DriverStateRenderer arc switches to cyan/blue on OVERRIDE
+  monkeypatch.setattr(driver_state.gui_app, 'texture', lambda *a, **kw: rl.Texture())
+  monkeypatch.setattr(driver_state.rl, 'draw_circle', lambda *a: None)
+  monkeypatch.setattr(driver_state.rl, 'draw_texture_v', lambda *a: None)
+  monkeypatch.setattr(driver_state.rl, 'draw_spline_linear', lambda *a: None)
+  dm = driver_state.DriverStateRenderer()
+  monkeypatch.setattr(driver_state.ui_state, 'status', UIStatus.OVERRIDE, raising=False)
+  dm._render(rl.Rectangle(0, 0, 2160, 1080))
+  assert (dm.arc_color.r, dm.arc_color.g, dm.arc_color.b) == (dm.override_color.r, dm.override_color.g, dm.override_color.b)
+
+  # 3. AlertRenderer draws a border on non-full alerts
+  border_calls = []
+  monkeypatch.setattr(alert_renderer.gui_app, 'font', lambda *a: rl.Font())
+  monkeypatch.setattr(alert_renderer.rl, 'draw_rectangle_rounded', lambda *a: None)
+  monkeypatch.setattr(alert_renderer.rl, 'draw_rectangle_rounded_lines_ex', lambda *a: border_calls.append(a[-1]))
+  ar = alert_renderer.AlertRenderer()
+  ar._draw_background(rl.Rectangle(40, 800, 2080, 200),
+                      alert_renderer.Alert(size=alert_renderer.AlertSize.small, status=alert_renderer.AlertStatus.normal))
+  assert border_calls == [alert_renderer.ALERT_BORDER_COLORS[alert_renderer.AlertStatus.normal]]
+
+  # 4. HudRenderer draws drop shadow before white speed & unit text
+  text_colors = []
+  monkeypatch.setattr(hud_renderer.gui_app, 'font', lambda *a: rl.Font())
+  monkeypatch.setattr(hud_renderer, 'measure_text_cached', lambda *a: SimpleNamespace(x=40, y=40))
+  monkeypatch.setattr(hud_renderer.rl, 'draw_text_ex', lambda *a: text_colors.append(a[-1]))
+  hud = hud_renderer.HudRenderer()
+  hud.speed = 65
+  hud._draw_current_speed(rl.Rectangle(0, 0, 2160, 1080))
+  assert text_colors == [
+    hud_renderer.COLORS.TEXT_SHADOW,
+    hud_renderer.COLORS.WHITE,
+    hud_renderer.COLORS.TEXT_SHADOW,
+    hud_renderer.COLORS.WHITE_TRANSLUCENT,
+  ]
+
+  # 5. Blinker lane-line highlight & steering torque saturation cue
+  mr = model_renderer.ModelRenderer()
+  mr._rect = rl.Rectangle(0, 0, 2160, 1080)
+  poly = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float32)
+  for ll in mr._lane_lines:
+    ll.projected_points = poly
+  mr._lane_line_probs = np.array([1.0, 1.0, 1.0, 1.0], dtype=np.float32)
+  mr._road_edge_stds = np.array([1.0, 1.0], dtype=np.float32)
+
+  class SubMaster(dict):
+    alive = {'carState': True, 'controlsState': True}
+    recv_frame = {'carState': 10, 'controlsState': 10}
+
+  sm = SubMaster(
+    carState=SimpleNamespace(leftBlinker=True, rightBlinker=False),
+    controlsState=SimpleNamespace(lateralControlState=SimpleNamespace(
+      which=lambda: 'torqueState',
+      torqueState=SimpleNamespace(saturated=True),
+    )),
+  )
+  monkeypatch.setattr(model_renderer.ui_state, 'sm', sm, raising=False)
+  monkeypatch.setattr(model_renderer.ui_state, 'status', UIStatus.ENGAGED, raising=False)
+  monkeypatch.setattr(model_renderer.ui_state, '_started_frame', 0, raising=False)
+
+  line_colors = []
+  gradients = []
+  monkeypatch.setattr(model_renderer, 'draw_polygon',
+                      lambda r, pts, color=None, gradient=None: line_colors.append(color) if color else gradients.append(gradient))
+  mr._draw_lane_lines()
+  assert line_colors[1].b > line_colors[1].r and line_colors[1].r < 120  # left ego line highlighted cyan
+  assert (line_colors[2].r, line_colors[2].g, line_colors[2].b) == (255, 255, 255)  # right ego line stays white
+
+  mr._path.projected_points = poly
+  for _ in range(15):
+    mr._draw_path()
+  assert gradients[-1] is model_renderer.SATURATED_PATH_GRADIENT

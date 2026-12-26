@@ -245,3 +245,26 @@ def test_upload_status_aligns_with_content_margin_and_uses_semantic_colors(indic
     render(indicator)
     dot = indicator.dots[0]
     assert (dot.r, dot.g, dot.b) == expected_rgb
+
+
+def test_complete_banner_auto_hides_after_display_window_and_reappears_on_new_upload(indicator):
+  write_status(indicator.path, 'complete', completed=4, total=4, updated_at=0.)
+  render(indicator)
+  assert indicator.labels[0] == 'Uploads complete'
+
+  # After COMPLETE_DISPLAY_DURATION with fresh heartbeat, hide to keep off-road home clean.
+  indicator.now[0] = indicator.module.COMPLETE_DISPLAY_DURATION
+  write_status(indicator.path, 'complete', completed=4, total=4, updated_at=indicator.now[0])
+  render(indicator)
+  assert not indicator.labels and not indicator.bars
+
+  # New uploading work brings the banner back immediately.
+  indicator.now[0] += 1.0
+  write_status(indicator.path, 'uploading', completed=1, total=5, updated_at=indicator.now[0])
+  render(indicator)
+  assert indicator.labels[0] == 'Uploading logs'
+
+  # Stale complete status is still reported as unavailable (never silently hidden).
+  indicator.now[0] += indicator.module.STALE_AFTER + 1.0
+  render(indicator)
+  assert indicator.labels[0] == 'Uploader unavailable'

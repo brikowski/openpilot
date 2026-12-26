@@ -20,9 +20,9 @@ WIDE_CAM = VisionStreamType.VISION_STREAM_WIDE_ROAD
 DEFAULT_DEVICE_CAMERA = DEVICE_CAMERAS["tici", "ar0231"]
 
 BORDER_COLORS = {
-  UIStatus.DISENGAGED: rl.Color(0x12, 0x28, 0x39, 0xFF),  # Blue for disengaged state
-  UIStatus.OVERRIDE: rl.Color(0x89, 0x92, 0x8D, 0xFF),  # Gray for override state
-  UIStatus.ENGAGED: rl.Color(0x16, 0x7F, 0x40, 0xFF),  # Green for engaged state
+  UIStatus.DISENGAGED: rl.Color(0x1C, 0x20, 0x26, 0xFF),  # Neutral charcoal for disengaged state
+  UIStatus.OVERRIDE: rl.Color(0x1E, 0x6F, 0xA8, 0xFF),    # Deep cyan/blue for driver override state
+  UIStatus.ENGAGED: rl.Color(0x16, 0x7F, 0x40, 0xFF),     # Green for engaged state
 }
 
 WIDE_CAM_MAX_SPEED = 5.0  # m/s (11 mph)

@@ -38,6 +38,12 @@ ALERT_COLORS = {
   AlertStatus.critical: rl.Color(0xC9, 0x22, 0x31, 0xF1),    # #C92231 with alpha 0xF1
 }
 
+ALERT_BORDER_COLORS = {
+  AlertStatus.normal: rl.Color(255, 255, 255, 65),
+  AlertStatus.userPrompt: rl.Color(255, 178, 92, 160),
+  AlertStatus.critical: rl.Color(255, 105, 115, 180),
+}
+
 
 @dataclass
 class Alert:
@@ -148,6 +154,8 @@ class AlertRenderer(Widget):
     if alert.size != AlertSize.full:
       roundness = ALERT_BORDER_RADIUS / (min(rect.width, rect.height) / 2)
       rl.draw_rectangle_rounded(rect, roundness, 10, color)
+      border_color = ALERT_BORDER_COLORS.get(alert.status, ALERT_BORDER_COLORS[AlertStatus.normal])
+      rl.draw_rectangle_rounded_lines_ex(rect, roundness, 10, 3, border_color)
     else:
       rl.draw_rectangle_rec(rect, color)
 

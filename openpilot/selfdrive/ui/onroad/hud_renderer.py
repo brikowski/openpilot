@@ -39,6 +39,7 @@ class Colors:
   DARK_GREY = rl.Color(114, 114, 114, 255)
   BLACK_TRANSLUCENT = rl.Color(0, 0, 0, 166)
   WHITE_TRANSLUCENT = rl.Color(255, 255, 255, 200)
+  TEXT_SHADOW = rl.Color(0, 0, 0, 150)
   BORDER_TRANSLUCENT = rl.Color(255, 255, 255, 75)
   BORDER_ENGAGED = rl.Color(128, 216, 166, 210)
   BORDER_OVERRIDE = rl.Color(91, 186, 255, 210)
@@ -160,9 +161,13 @@ class HudRenderer(Widget):
     speed_text = str(round(self.speed))
     speed_text_size = measure_text_cached(self._font_bold, speed_text, FONT_SIZES.current_speed)
     speed_pos = rl.Vector2(rect.x + rect.width / 2 - speed_text_size.x / 2, 180 - speed_text_size.y / 2)
+    rl.draw_text_ex(self._font_bold, speed_text, rl.Vector2(speed_pos.x + 4, speed_pos.y + 4),
+                    FONT_SIZES.current_speed, 0, COLORS.TEXT_SHADOW)
     rl.draw_text_ex(self._font_bold, speed_text, speed_pos, FONT_SIZES.current_speed, 0, COLORS.WHITE)
 
     unit_text = tr("km/h") if ui_state.is_metric else tr("mph")
     unit_text_size = measure_text_cached(self._font_medium, unit_text, FONT_SIZES.speed_unit)
     unit_pos = rl.Vector2(rect.x + rect.width / 2 - unit_text_size.x / 2, 290 - unit_text_size.y / 2)
+    rl.draw_text_ex(self._font_medium, unit_text, rl.Vector2(unit_pos.x + 3, unit_pos.y + 3),
+                    FONT_SIZES.speed_unit, 0, COLORS.TEXT_SHADOW)
     rl.draw_text_ex(self._font_medium, unit_text, unit_pos, FONT_SIZES.speed_unit, 0, COLORS.WHITE_TRANSLUCENT)

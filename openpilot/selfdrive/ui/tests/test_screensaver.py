@@ -157,6 +157,7 @@ def screen(monkeypatch, tmp_path):
   monkeypatch.setattr(app, '_mouse_events', [])
   monkeypatch.setattr(module, 'OdysseyAnimation', Menu)
   monkeypatch.setattr(module.rl, 'draw_rectangle_rec', lambda *_: None)
+  monkeypatch.setattr(module.rl, 'draw_circle', lambda *_: None)
   now = [0.0]
   monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: now[0]))
   state = SimpleNamespace(started=False, parked=False, sm=object())
@@ -198,6 +199,38 @@ def test_screensaver_drifts_within_display_bounds(screen):
     assert rect.y + rect.height <= bounds.y + bounds.height
     positions.append((round(rect.x, 1), round(rect.y, 1)))
   assert len(set(positions)) == 3
+
+
+def test_screensaver_fades_in_and_shows_passive_upload_dot(screen, monkeypatch, tmp_path):
+  import json
+  from openpilot.selfdrive.ui.layouts import screensaver as module
+
+  rects, dots = [], []
+  monkeypatch.setattr(module.rl, 'draw_rectangle_rec', lambda r, c: rects.append(c))
+  monkeypatch.setattr(module.rl, 'draw_circle', lambda x, y, r, c: dots.append(c))
+
+  status_path = tmp_path / 'status.json'
+  screen.saver._upload_path = status_path
+  bounds = rl.Rectangle(0, 0, 2160, 1080)
+
+  # Missing status file -> no dot; fade-in overlay present at t=0, gone after FADE_IN_DURATION
+  screen.now[0] = 10.0
+  screen.saver.show_event()
+  screen.saver.render(bounds)
+  assert len(rects) == 2 and rects[-1].a == 255
+  assert not dots
+
+  rects.clear()
+  screen.now[0] = 10.0 + module.FADE_IN_DURATION
+  screen.saver.render(bounds)
+  assert len(rects) == 1  # only background clear, fade-in finished
+
+  screen.now[0] = 10.0 + module.POLL_INTERVAL
+  status_path.write_text(json.dumps({
+    'version': 1, 'updated_at': screen.now[0], 'state': 'complete', 'completed': 2, 'total': 2,
+  }))
+  screen.saver.render(bounds)
+  assert len(dots) == 1 and dots[0].g > dots[0].r  # green complete dot
 
 
 def test_menu_enters_after_idle_timeout_and_stays_active(screen):

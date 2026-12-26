@@ -5,21 +5,27 @@ import raylib_nb as rl
 
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.selfdrive.ui.onroad.alert_renderer import get_alert
+from openpilot.selfdrive.ui.widgets.upload_status import POLL_INTERVAL, STATUS_PATH, _accent_color, read_status
 from openpilot.system.ui.lib.application import gui_app, MousePos
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.odyssey import OdysseyAnimation
 
 
 IDLE_TIMEOUT = 30.0
+FADE_IN_DURATION = 0.4
 
 
 class Screensaver(Widget):
-  def __init__(self, *menus: Widget):
+  def __init__(self, *menus: Widget, upload_status_path=STATUS_PATH):
     super().__init__()
     self._menus = menus
     self._animation = self._child(OdysseyAnimation(screensaver=True))
     self._multi_touch = True
     self._last_interaction = time.monotonic()
+    self._entered_at = self._last_interaction
+    self._upload_path = upload_status_path
+    self._last_upload_poll = float('-inf')
+    self._upload_status = None
     self._alerts = device.offroad_alerts
     self._eligible = not ui_state.started or ui_state.parked
     gui_app.add_nav_stack_tick(self._tick)
@@ -49,7 +55,12 @@ class Screensaver(Widget):
     if any(ev.left_down or ev.left_pressed or ev.left_released for ev in gui_app.mouse_events):
       self._last_interaction = now
     elif now - self._last_interaction >= IDLE_TIMEOUT:
+      self._entered_at = now
       gui_app.push_widget(self)
+
+  def show_event(self):
+    super().show_event()
+    self._entered_at = time.monotonic()
 
   def hide_event(self):
     super().hide_event()
@@ -73,3 +84,18 @@ class Screensaver(Widget):
     self._animation.render(rl.Rectangle(rect.x + (rect.width - width) / 2 + dx,
                                         rect.y + (rect.height - height) / 2 + dy,
                                         width, height))
+
+    if elapsed - self._last_upload_poll >= POLL_INTERVAL:
+      self._upload_status = read_status(self._upload_path, elapsed)
+      self._last_upload_poll = elapsed
+    if self._upload_status is not None:
+      state = self._upload_status['state']
+      accent = _accent_color(state, self._upload_status.get('error'))
+      dot_alpha = round(180 * (0.45 + 0.55 * math.sin(elapsed * 4.0))) if state == 'uploading' else 175
+      rl.draw_circle(int(rect.x + rect.width - 42), int(rect.y + rect.height - 42), 8,
+                     rl.Color(accent.r, accent.g, accent.b, dot_alpha))
+
+    fade_elapsed = elapsed - self._entered_at
+    if 0.0 <= fade_elapsed < FADE_IN_DURATION:
+      alpha = round(255 * (1.0 - fade_elapsed / FADE_IN_DURATION))
+      rl.draw_rectangle_rec(rect, rl.Color(0, 0, 0, alpha))

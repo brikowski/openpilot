@@ -15,6 +15,7 @@ from openpilot.system.ui.widgets.label import gui_label
 STATUS_PATH = Path('/data/proton-log-backup/status.json')
 POLL_INTERVAL = 1.0
 STALE_AFTER = 90.0
+COMPLETE_DISPLAY_DURATION = 10.0
 LABELS = {
   'checking': ('Checking uploads', 'Checking completed logs'),
   'uploading': ('Uploading logs', ''),
@@ -88,6 +89,7 @@ class UploadStatus(Widget):
     self._path = path
     self._last_poll = float('-inf')
     self._status = None
+    self._complete_since: float | None = None
 
   def _render(self, rect):
     if not device.awake or (ui_state.started and not ui_state.parked):
@@ -99,8 +101,16 @@ class UploadStatus(Widget):
       self._status = read_status(self._path, now)
       self._last_poll = now
     if self._status is None:
+      self._complete_since = None
       return
     data = self._status
+    if data['state'] == 'complete' and data.get('pending_bytes', 0) == 0:
+      if self._complete_since is None:
+        self._complete_since = now
+      if now - self._complete_since >= COMPLETE_DISPLAY_DURATION or now - data['updated_at'] >= COMPLETE_DISPLAY_DURATION:
+        return
+    else:
+      self._complete_since = None
     title, detail = LABELS[data['state']]
     if data['state'] in ('uploading', 'complete'):
       detail = f"{data['completed']} of {data['total']} log files" if data['total'] else 'No logs waiting'

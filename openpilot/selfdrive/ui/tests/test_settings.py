@@ -76,6 +76,7 @@ def test_menu_timeout_returns_to_road_view_and_dismisses_dialog(navigation):
   n = navigation
   n.state.started = n.state.ignition = True
   n.tick()
+  n.layout._sidebar.set_visible(True)
   n.layout.open_settings(n.main.PanelType.DEVICE)
   n.app.push_widget(n.dialog())
   n.tick()
@@ -83,6 +84,7 @@ def test_menu_timeout_returns_to_road_view_and_dismisses_dialog(navigation):
   n.timeout()
   assert n.app.get_active_widget() is n.layout
   assert n.layout._current_mode == n.main.MainState.ONROAD
+  assert not n.layout._sidebar.is_visible
 
 
 @pytest.mark.parametrize('started', [False, True])
@@ -372,6 +374,16 @@ def test_network_ui_header_text_and_disconnect_clears_ip(monkeypatch):
   ui = module.NetworkUI(wm)
   assert ui._get_wifi_header_text()[:2] == ("HomeNet", "192.168.1.42")
 
+  # Direct Saved shortcut returns to WIFI; Advanced -> Saved returns to ADVANCED
+  ui._saved_button._click_callback()
+  assert ui._current_panel == module.PanelType.SAVED
+  ui._cycle_panel()
+  assert ui._current_panel == module.PanelType.WIFI
+  ui._open_saved(module.PanelType.ADVANCED)
+  assert ui._current_panel == module.PanelType.SAVED
+  ui._cycle_panel()
+  assert ui._current_panel == module.PanelType.ADVANCED
+
   wm.connected_ssid = None
   wm.connecting_to_ssid = "HotelWiFi"
   assert ui._get_wifi_header_text()[:2] == ("Connecting...", "HotelWiFi")
@@ -484,6 +496,8 @@ def test_home_layout_ad_free_status_actions_and_upload_clearance(monkeypatch, tm
   texts = [text for text, _ in labels_drawn]
   assert all(size >= 38 for _, size in labels_drawn)
   assert "Upgrade Now" not in texts
+  assert "Calibration" not in texts
+  assert "Uncalibrated" not in texts
   assert "Honda Odyssey 5G MMR" in texts
   assert "GarageWiFi" in texts
   assert "10.0.0.55" in texts
@@ -519,10 +533,15 @@ def test_home_layout_ad_free_status_actions_and_upload_clearance(monkeypatch, tm
   from openpilot.system.ui.lib.application import MousePos
   layout._status_card._handle_mouse_release(MousePos(layout._status_card._wifi_row_rect.x + 20,
                                                       layout._status_card._wifi_row_rect.y + 20))
+  # Tapping Storage row (row 1) does not navigate.
+  storage_y = layout._status_card._wifi_row_rect.y + (layout._status_card._wifi_row_rect.height + 12) + 20
+  layout._status_card._handle_mouse_release(MousePos(layout._status_card._wifi_row_rect.x + 20, storage_y))
+  layout._status_card._handle_mouse_release(MousePos(layout._status_card._build_row_rect.x + 20,
+                                                      layout._status_card._build_row_rect.y + 20))
   layout._actions_card._wifi_btn._click_callback()
   layout._actions_card._toggles_btn._click_callback()
   layout._actions_card._software_btn._click_callback()
-  assert opened_panels == [PanelType.NETWORK, PanelType.NETWORK, PanelType.TOGGLES, PanelType.SOFTWARE]
+  assert opened_panels == [PanelType.NETWORK, PanelType.SOFTWARE, PanelType.NETWORK, PanelType.TOGGLES, PanelType.SOFTWARE]
 
   # Stub-safe SubMaster read when deviceState has not been seen yet.
   state.sm = SimpleNamespace()

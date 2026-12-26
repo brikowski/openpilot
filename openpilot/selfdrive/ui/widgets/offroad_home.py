@@ -1,12 +1,10 @@
-import math
 from collections.abc import Callable
 from pathlib import Path
 
 import raylib_nb as rl
 
-from openpilot.cereal import log, messaging
+from openpilot.cereal import log
 from openpilot.common.basedir import BASEDIR
-from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.layouts.settings.settings import PanelType
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -121,49 +119,6 @@ def get_car_voltage() -> tuple[str, rl.Color] | None:
   return f"{volts:.1f}V", color
 
 
-def format_calibration_summary(params) -> tuple[str, str]:
-  mount_text = tr("Uncalibrated")
-  calib_bytes = params.get("CalibrationParams")
-  if calib_bytes:
-    try:
-      calib = messaging.log_from_bytes(calib_bytes, log.Event).extrinsicsCalibration
-      if calib.calStatus != log.ExtrinsicsCalibration.Status.uncalibrated and len(calib.rpyCalib) >= 3:
-        pitch = math.degrees(calib.rpyCalib[1])
-        yaw = math.degrees(calib.rpyCalib[2])
-        pitch_dir = tr("down") if pitch > 0 else tr("up")
-        yaw_dir = tr("left") if yaw > 0 else tr("right")
-        mount_text = f"{abs(pitch):.1f}° {pitch_dir} · {abs(yaw):.1f}° {yaw_dir}"
-    except Exception:
-      cloudlog.exception("invalid CalibrationParams")
-
-  lag_perc = 0
-  lag_bytes = params.get("LiveDelay")
-  if lag_bytes:
-    try:
-      lag_perc = messaging.log_from_bytes(lag_bytes, log.Event).lateralDelay.calPerc
-    except Exception:
-      cloudlog.exception("invalid LiveDelay")
-
-  torque_perc: int | None = None
-  torque_bytes = params.get("LiveTorqueParameters")
-  if torque_bytes:
-    try:
-      torque = messaging.log_from_bytes(torque_bytes, log.Event).lateralTorqueParameters
-      if torque.useParams:
-        torque_perc = torque.calPerc
-    except Exception:
-      cloudlog.exception("invalid LiveTorqueParameters")
-
-  if torque_perc is None:
-    learner_text = tr("Lag complete") if lag_perc >= 100 else tr("Lag {}%").format(lag_perc)
-  elif lag_perc >= 100 and torque_perc >= 100:
-    learner_text = tr("Lag & torque complete")
-  else:
-    learner_text = tr("Lag {}% · Torque {}%").format(lag_perc, torque_perc)
-
-  return mount_text, learner_text
-
-
 class DeviceStatusCard(Widget):
   """Compact off-road status card replacing the comma prime promo."""
 
@@ -173,10 +128,9 @@ class DeviceStatusCard(Widget):
     self._wifi_manager = None
     self._open_settings_callback: Callable[[PanelType], None] | None = None
     self._wifi_row_rect = rl.Rectangle(0, 0, 0, 0)
+    self._build_row_rect = rl.Rectangle(0, 0, 0, 0)
     self._chevron = gui_app.texture("icons/chevron_right.png", 26, 26)
     self._free_pct: float | None = None
-    self._mount_text = tr("Uncalibrated")
-    self._learner_text = ""
     self._root_build_text = "—"
     self._opendbc_build_text = ""
 
@@ -187,13 +141,15 @@ class DeviceStatusCard(Widget):
     self._open_settings_callback = callback
 
   def _handle_mouse_release(self, mouse_pos) -> None:
-    if (self._open_settings_callback is not None and
-        rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._wifi_row_rect)):
+    if self._open_settings_callback is None:
+      return
+    pt = rl.Vector2(mouse_pos.x, mouse_pos.y)
+    if rl.check_collision_point_rec(pt, self._wifi_row_rect):
       self._open_settings_callback(PanelType.NETWORK)
+    elif rl.check_collision_point_rec(pt, self._build_row_rect):
+      self._open_settings_callback(PanelType.SOFTWARE)
 
   def refresh(self) -> None:
-    self._mount_text, self._learner_text = format_calibration_summary(ui_state.params)
-
     branch = ui_state.params.get("GitBranch") or ""
     root_sha = read_git_short_sha(self._repo_root)
     opendbc_sha = read_git_short_sha(self._repo_root / "opendbc_repo")
@@ -248,7 +204,6 @@ class DeviceStatusCard(Widget):
     return [
       (tr("Wi-Fi"), wifi_text, wifi_color, ip_text, SUBLINE_LIGHT_COLOR),
       (tr("Storage"), storage_text, storage_color, temp_text, temp_color),
-      (tr("Calibration"), self._mount_text, rl.WHITE, self._learner_text, LABEL_MUTED_COLOR),
       (tr("Build"), self._root_build_text, rl.WHITE, self._opendbc_build_text, LABEL_MUTED_COLOR),
     ]
 
@@ -291,11 +246,15 @@ class DeviceStatusCard(Widget):
         rl.draw_line(int(rect.x + pad_x), int(y), int(rect.x + rect.width - pad_x), int(y), ROW_DIVIDER_COLOR)
 
       row_value_w = value_w
-      if idx == 0:
-        self._wifi_row_rect = rl.Rectangle(rect.x + pad_x - 12, y + 6, content_w + 24, max(0.0, row_h - 12))
+      if idx in (0, 2):
+        row_rect = rl.Rectangle(rect.x + pad_x - 12, y + 6, content_w + 24, max(0.0, row_h - 12))
+        if idx == 0:
+          self._wifi_row_rect = row_rect
+        else:
+          self._build_row_rect = row_rect
         if self._open_settings_callback is not None:
           if self.is_pressed:
-            rl.draw_rectangle_rounded(self._wifi_row_rect, _roundness(self._wifi_row_rect, 16), 8, rl.Color(255, 255, 255, 16))
+            rl.draw_rectangle_rounded(row_rect, _roundness(row_rect, 16), 8, rl.Color(255, 255, 255, 16))
           if self._chevron is not None and self._chevron.width > 0:
             chev_x = rect.x + rect.width - pad_x - self._chevron.width
             chev_y = y + (row_h - self._chevron.height) / 2
@@ -303,7 +262,7 @@ class DeviceStatusCard(Widget):
             row_value_w = max(0.0, value_w - self._chevron.width - 12)
 
       if idx == 1 and self._free_pct is not None:
-        gui_label(rl.Rectangle(rect.x + pad_x, y + max(0.0, row_h * 0.14), label_w, row_h * 0.54), label, 42,
+        gui_label(rl.Rectangle(rect.x + pad_x, y + max(0.0, row_h * 0.14), label_w, row_h * 0.54), label, 44,
                   LABEL_MUTED_COLOR, font_weight=FontWeight.MEDIUM, elide_right=True)
         bar_w = min(160.0, label_w)
         bar = rl.Rectangle(rect.x + pad_x, y + row_h * 0.72, bar_w, 8)
@@ -313,17 +272,16 @@ class DeviceStatusCard(Widget):
         if fill_w > 0:
           rl.draw_rectangle_rounded(rl.Rectangle(bar.x, bar.y, fill_w, bar.height), 1.0, 6, fill_color)
       else:
-        gui_label(rl.Rectangle(rect.x + pad_x, y, label_w, row_h), label, 42,
+        gui_label(rl.Rectangle(rect.x + pad_x, y, label_w, row_h), label, 44,
                   LABEL_MUTED_COLOR, font_weight=FontWeight.MEDIUM, elide_right=True)
 
-      primary_size = 48 if idx < 2 else 44
+      primary_size = 50 if idx < 2 else 46
       if subline:
-        block_h = 54 + 44
+        block_h = 58 + 46
         top_y = y + max(0.0, (row_h - block_h) / 2)
-        gui_label(rl.Rectangle(value_x, top_y, row_value_w, 54), primary, primary_size,
+        gui_label(rl.Rectangle(value_x, top_y, row_value_w, 58), primary, primary_size,
                   primary_color, font_weight=FontWeight.MEDIUM, alignment=TextAlignment.RIGHT, elide_right=True)
-        sub_size = 40 if idx == 0 else 38
-        gui_label(rl.Rectangle(value_x, top_y + 54, row_value_w, 44), subline, sub_size,
+        gui_label(rl.Rectangle(value_x, top_y + 58, row_value_w, 46), subline, 40,
                   subline_color, font_weight=FontWeight.NORMAL, alignment=TextAlignment.RIGHT, elide_right=True)
       else:
         gui_label(rl.Rectangle(value_x, y, row_value_w, row_h), primary, primary_size,

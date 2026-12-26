@@ -3,7 +3,7 @@ import raylib_nb as rl
 from openpilot.cereal import log
 from dataclasses import dataclass
 from openpilot.selfdrive.ui import UI_BORDER_SIZE
-from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets import Widget
 
@@ -76,6 +76,7 @@ class DriverStateRenderer(Widget):
     self.white_color = rl.Color(255, 255, 255, 255)
     self.arc_color = rl.Color(26, 242, 66, 255)
     self.engaged_color = rl.Color(26, 242, 66, 255)
+    self.override_color = rl.Color(91, 186, 255, 255)
     self.disengaged_color = rl.Color(139, 139, 139, 255)
 
     self.set_visible(lambda: (ui_state.sm["selfdriveState"].alertSize == AlertSize.none and
@@ -96,9 +97,15 @@ class DriverStateRenderer(Widget):
     self.white_color.a = int(255 * opacity)
     rl.draw_spline_linear(self.face_lines, len(self.face_lines), 5.2, self.white_color)
 
-    # Set arc color based on engaged state
-    self.arc_color = self.engaged_color if ui_state.engaged else self.disengaged_color
-    self.arc_color.a = int(0.4 * 255 * (1.0 - self.dm_fade_state))  # Fade out when inactive
+    # Set arc color based on control authority state
+    status = getattr(ui_state, "status", UIStatus.ENGAGED if ui_state.engaged else UIStatus.DISENGAGED)
+    if status == UIStatus.OVERRIDE:
+      base_color = self.override_color
+    elif ui_state.engaged:
+      base_color = self.engaged_color
+    else:
+      base_color = self.disengaged_color
+    self.arc_color = rl.Color(base_color.r, base_color.g, base_color.b, int(0.4 * 255 * (1.0 - self.dm_fade_state)))
 
     # Draw arcs
     if self.h_arc_data:

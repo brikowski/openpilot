@@ -105,6 +105,7 @@ class MainLayout(Widget):
     if gui_app.widget_in_stack(self._onboarding_window):
       return
     if ui_state.started and not ui_state.parked:
+      self._sidebar.set_visible(False)
       gui_app.pop_widgets_to(self, self._set_mode_for_state)
     else:
       self._set_mode_for_state()

@@ -60,13 +60,22 @@ class NetworkUI(Widget):
     super().__init__()
     self._wifi_manager = wifi_manager
     self._current_panel: PanelType = PanelType.WIFI
+    self._saved_return_panel: PanelType = PanelType.WIFI
     self._wifi_panel = self._child(WifiManagerUI(wifi_manager))
     self._advanced_panel = self._child(AdvancedNetworkSettings(wifi_manager))
     self._saved_panel = self._child(SavedNetworksUI(wifi_manager))
     if hasattr(self._advanced_panel, "set_open_saved_callback"):
-      self._advanced_panel.set_open_saved_callback(lambda: self._set_current_panel(PanelType.SAVED))
+      self._advanced_panel.set_open_saved_callback(lambda: self._open_saved(PanelType.ADVANCED))
     self._nav_button = self._child(NavButton(tr("Advanced")))
+    self._nav_button.set_rect(rl.Rectangle(0, 0, 280, 100))
     self._nav_button.set_click_callback(self._cycle_panel)
+    self._saved_button = self._child(NavButton(tr("Saved")))
+    self._saved_button.set_rect(rl.Rectangle(0, 0, 240, 100))
+    self._saved_button.set_click_callback(lambda: self._open_saved(PanelType.WIFI))
+
+  def _open_saved(self, return_panel: PanelType):
+    self._saved_return_panel = return_panel
+    self._set_current_panel(PanelType.SAVED)
 
   def show_event(self):
     super().show_event()
@@ -76,7 +85,7 @@ class NetworkUI(Widget):
     if self._current_panel == PanelType.WIFI:
       self._set_current_panel(PanelType.ADVANCED)
     elif self._current_panel == PanelType.SAVED:
-      self._set_current_panel(PanelType.ADVANCED)
+      self._set_current_panel(self._saved_return_panel)
     else:
       self._set_current_panel(PanelType.WIFI)
 
@@ -96,13 +105,15 @@ class NetworkUI(Widget):
     if self._current_panel == PanelType.WIFI:
       self._nav_button.text = tr("Advanced")
       self._nav_button.set_position(self._rect.x + self._rect.width - self._nav_button.rect.width, self._rect.y + 20)
-      header_w = max(0, self._rect.width - self._nav_button.rect.width - 30)
+      self._saved_button.set_position(self._nav_button.rect.x - self._saved_button.rect.width - 20, self._rect.y + 20)
+      header_w = max(0, self._rect.width - self._nav_button.rect.width - self._saved_button.rect.width - 50)
       title, detail, detail_color = self._get_wifi_header_text()
       gui_label(rl.Rectangle(self._rect.x, self._rect.y + 8, header_w, 60), title, font_size=54,
                 font_weight=FontWeight.MEDIUM, elide_right=True)
       gui_label(rl.Rectangle(self._rect.x, self._rect.y + 70, header_w, 48), detail, font_size=42,
                 color=detail_color, font_weight=FontWeight.MEDIUM, elide_right=True)
       self._wifi_panel.render(content_rect)
+      self._saved_button.render()
     elif self._current_panel == PanelType.SAVED:
       self._nav_button.text = tr("Back")
       self._nav_button.set_position(self._rect.x, self._rect.y + 20)
@@ -360,7 +371,7 @@ class SavedNetworksUI(Widget):
       gui_label(ssid_rect, normalize_ssid(ssid), font_size=55, font_weight=FontWeight.NORMAL, elide_right=True)
       if ssid == connected_ssid:
         status_rect = rl.Rectangle(forget_rect.x - status_w - 15, item_rect.y, status_w, ITEM_HEIGHT)
-        gui_label(status_rect, tr("Connected"), font_size=36, color=rl.Color(128, 216, 166, 255),
+        gui_label(status_rect, tr("Connected"), font_size=38, color=rl.Color(128, 216, 166, 255),
                   alignment=TextAlignment.RIGHT, elide_right=True)
       self._get_forget_button(ssid).render(forget_rect)
 
