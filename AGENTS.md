@@ -121,6 +121,9 @@ Broaden testing when a failure, new change or unresolved concern warrants it.
   via dispatch, not on schedules, pushes, or PRs. Nested sync in GitHub Actions uses its
   repository deploy key.
 - Push development only to `ody-op-test`.
+- Once a requested change is implemented and passes its validation gates, always commit and push
+  directly to `origin/ody-op-test` (nested `opendbc_repo` first if modified) rather than leaving
+  completed work uncommitted.
 
 Commit justified, software-validated candidates and tests for supervised testing before road
 benefit is established. Promotion requires attributable physical improvement or a required safety
@@ -184,11 +187,12 @@ In stock-radar routes, compare bus-0 TX with physical bus-1 steering; the radar 
 while advancing its counter. Alpha Long sends steering directly on bus 1: compare TX with
 same-cycle `carOutput`. Neither comparison proves EPS acceptance or extra-count tracking benefit.
 
-After source, focused/fault-rejection, preflash and provenance checks pass, use the guarded
-deployment path ([tools/deploy_ody_op.sh](tools/deploy_ody_op.sh)) for an authorized supervised test. Verify fresh offroad state before switching or
-restarting the device. An offline or onroad device defers installation, not independent development.
-Verify installed root/child SHAs separately from process health and road behavior; a pushed commit
-or queued updater download is not installation. Keep rollback pairs reachable throughout.
+Default deployment is automatic: once source, focused/fault-rejection, preflash and provenance
+checks pass, commit and push to `origin/ody-op-test` and let the comma device install the update
+via its automatic updater when offroad. Do not run manual SSH
+`tools/deploy_ody_op.sh deploy` unless explicitly requested. Verify installed root/child SHAs
+separately from process health and road behavior (e.g., `tools/deploy_ody_op.sh verify`); a pushed
+commit or queued updater download is not installation. Keep rollback pairs reachable throughout.
 
 For C3X UI changes, assume zero on-road screen touching, do not duplicate Odyssey dash indicators
 (ECON, follow distance), and size off-road text (`>= 38px`) and on-road graphics for the small display.
