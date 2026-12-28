@@ -155,6 +155,12 @@ def test_portal_http_endpoints_and_safety_guards(portal):
   status, html = _request(portal, "/")
   assert status == 200
   assert b"Interior" in html and b"Exterior Road" in html and b"Exterior Wide" in html
+  assert web_portal.CAMERA_AUTO_REFRESH_S == 45
+  assert b'id="cam-auto" checked' in html
+  assert b"Auto-refresh (45s)" in html
+  assert b"Auto-refresh (2s)" not in html
+  assert b"const CAM_REFRESH_MS = 45000;" in html
+  assert b"syncAutoRefresh();" in html
 
   status, raw = _request(portal, "/api/status")
   assert status == 200

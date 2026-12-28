@@ -30,6 +30,7 @@ CAMERA_MIN_VOLTAGE_MV = 11_800
 CAMERA_MAX_WIDTH = 960
 CAMERA_JPEG_QUALITY = 80
 CAMERA_CAPTURE_TIMEOUT_S = 6.0
+CAMERA_AUTO_REFRESH_S = 45
 
 ALLOWED_NETWORKS = (
   ipaddress.ip_network("127.0.0.0/8"),
@@ -391,13 +392,13 @@ INDEX_HTML = """<!doctype html>
       <button data-cam="wide">Exterior Wide</button>
     </div>
     <div class="viewport">
-      <span id="cam-msg" class="muted">Tap Capture to view live camera</span>
+      <span id="cam-msg" class="muted">Loading camera preview...</span>
       <img id="cam-img" alt="Camera preview">
     </div>
     <div class="cam-bar">
       <button id="cam-refresh" class="primary">Capture</button>
       <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-        <input type="checkbox" id="cam-auto"> Auto-refresh (2s)
+        <input type="checkbox" id="cam-auto" checked> Auto-refresh (__CAM_REFRESH_S__s)
       </label>
       <span id="cam-status" class="muted"></span>
     </div>
@@ -432,7 +433,8 @@ const TOGGLE_LABELS = {
   RecordFront: "Record Cabin Camera (Restart)",
   RecordAudio: "Record Microphone Audio (Restart)"
 };
-let activeCam = "cabin", canModify = false, autoTimer = null;
+const CAM_REFRESH_MS = __CAM_REFRESH_MS__;
+let activeCam = "cabin", canModify = false, autoTimer = null, captureSeq = 0;
 
 async function fetchStatus() {
   const r = await fetch("/api/status");
@@ -484,37 +486,60 @@ async function postJson(url, body) {
 }
 
 async function captureFrame() {
+  const seq = ++captureSeq;
   const statusEl = document.getElementById("cam-status");
   const img = document.getElementById("cam-img");
   const msg = document.getElementById("cam-msg");
   statusEl.textContent = "Capturing...";
   try {
     const r = await fetch(`/api/camera/${activeCam}?t=${Date.now()}`, {cache:"no-store"});
+    if (seq !== captureSeq) return;
     if (!r.ok) {
       const err = await r.json().catch(() => ({message:"Unavailable"}));
+      if (seq !== captureSeq) return;
       statusEl.textContent = err.message || "Unavailable";
       return;
     }
     const blob = await r.blob();
+    if (seq !== captureSeq) return;
     const url = URL.createObjectURL(blob);
     img.onload = () => URL.revokeObjectURL(url);
     img.src = url;
     img.style.display = "block";
     msg.style.display = "none";
     statusEl.textContent = new Date().toLocaleTimeString();
-  } catch (e) { statusEl.textContent = "Error"; }
+  } catch (e) {
+    if (seq === captureSeq) statusEl.textContent = "Error";
+  }
+}
+
+function syncAutoRefresh() {
+  clearInterval(autoTimer);
+  autoTimer = document.getElementById("cam-auto").checked
+    ? setInterval(() => { if (!document.hidden) captureFrame(); }, CAM_REFRESH_MS)
+    : null;
 }
 
 document.querySelectorAll("#cam-tabs button").forEach(b => b.onclick = () => {
   activeCam = b.dataset.cam;
   document.querySelectorAll("#cam-tabs button").forEach(x => x.classList.toggle("active", x === b));
   captureFrame();
+  syncAutoRefresh();
 });
-document.getElementById("cam-refresh").onclick = captureFrame;
-document.getElementById("cam-auto").onchange = (e) => {
-  clearInterval(autoTimer);
-  autoTimer = e.target.checked ? setInterval(() => { if (!document.hidden) captureFrame(); }, 2000) : null;
+document.getElementById("cam-refresh").onclick = () => {
+  captureFrame();
+  syncAutoRefresh();
 };
+document.getElementById("cam-auto").onchange = (e) => {
+  syncAutoRefresh();
+  if (e.target.checked && !document.hidden) captureFrame();
+};
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && document.getElementById("cam-auto").checked) {
+    captureFrame();
+    syncAutoRefresh();
+  }
+});
 document.querySelectorAll("#personality-btns button").forEach(b => {
   b.onclick = () => postJson("/api/toggle", {key:"LongitudinalPersonality", value:Number(b.dataset.p)});
 });
@@ -523,9 +548,11 @@ document.getElementById("btn-reboot").onclick = () => { if (confirm("Reboot devi
 document.getElementById("btn-poweroff").onclick = () => { if (confirm("Power off device?")) postJson("/api/action", {action:"power_off"}); };
 fetchStatus();
 setInterval(fetchStatus, 5000);
+if (!document.hidden) captureFrame();
+syncAutoRefresh();
 </script>
 </body>
-</html>"""
+</html>""".replace("__CAM_REFRESH_S__", str(CAMERA_AUTO_REFRESH_S)).replace("__CAM_REFRESH_MS__", str(CAMERA_AUTO_REFRESH_S * 1000))
 
 
 class PortalServer(ThreadingHTTPServer):
