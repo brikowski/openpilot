@@ -79,7 +79,7 @@ for key in UpdaterTargetBranch UpdaterState UpdateAvailable LastUpdateException 
   printf '%s=%s\\n' \"\$key\" \"\$value\"
 done
 failed=\$(if command -v systemctl >/dev/null 2>&1; then systemctl --failed --no-legend; fi)
-comma_service=\$(if command -v systemctl >/dev/null 2>&1; then systemctl is-active comma.service; elif command -v sv >/dev/null 2>&1; then status=\$(sv status comma 2>&1 || true); case \"\$status\" in run:*) echo active ;; *) echo \"\$status\" ;; esac; else echo unknown; fi)
+comma_service=\$(if command -v systemctl >/dev/null 2>&1; then systemctl is-active comma.service; elif command -v sv >/dev/null 2>&1; then status=\$(sudo sv status comma 2>&1 || true); case \"\$status\" in run:*) echo active ;; *) echo \"\$status\" ;; esac; else echo unknown; fi)
 printf '%s\\n' \"comma_service=\$comma_service\" \"failed_services=\$failed\"
 test \"\$branch\" = staging
 test \"\$origin\" = '$STAGING_REMOTE'

@@ -115,7 +115,7 @@ opendbc_status=\$(git -C opendbc_repo status --porcelain)
 venv_bad_owner=\$(find .venv -xdev ! -user comma -print -quit 2>/dev/null || true)
 alpha=\$(cat /data/params/d/AlphaLongitudinalEnabled 2>/dev/null || true)
 failed=\$(if command -v systemctl >/dev/null 2>&1; then systemctl --failed --no-legend; fi)
-comma_service=\$(if command -v systemctl >/dev/null 2>&1; then systemctl is-active comma.service; elif command -v sv >/dev/null 2>&1; then status=\$(sv status comma 2>&1 || true); case \"\$status\" in run:*) echo active ;; *) echo \"\$status\" ;; esac; else echo unknown; fi)
+comma_service=\$(if command -v systemctl >/dev/null 2>&1; then systemctl is-active comma.service; elif command -v sv >/dev/null 2>&1; then status=\$(sudo sv status comma 2>&1 || true); case \"\$status\" in run:*) echo active ;; *) echo \"\$status\" ;; esac; else echo unknown; fi)
 printf '%s\n' \
   \"branch=\$branch\" \"parent_commit=\$parent\" \"gitlink_commit=\$gitlink\" \
   \"opendbc_commit=\$opendbc\" \"origin=\$origin\" \
