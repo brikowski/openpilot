@@ -8,15 +8,18 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
+from pathlib import Path
 from typing import Any
 
 from openpilot.common.swaglog import cloudlog
-from openpilot.system import networkd
 
 try:
   from openpilot.common.params import Params
 except (ImportError, OSError):
   Params = None
+
+SOCKET = Path("/run/networkd/socket")  # networkd is in AGNOS
+WIFI_IFACE = "wlan0"
 
 SCAN_PERIOD_SECONDS = 5
 AUTO_OPEN_SCAN_SECONDS = 30
@@ -447,7 +450,7 @@ class WifiManager:
         if self._handoff_to_saved_network(connection, epoch, saved, networks):
           return
         if now >= connection.next_check:
-          has_internet = self._wifi_has_internet(networkd.IFACE)
+          has_internet = self._wifi_has_internet(WIFI_IFACE)
           with self._lock:
             if self._auto_open_connection is not connection:
               return
@@ -512,11 +515,11 @@ class WifiManager:
   # *** networkd's state ***
 
   def _connect(self):
-    if not networkd.SOCKET.exists():  # like on a PC
+    if not SOCKET.exists():  # like on a PC
       return
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_NONBLOCK)
     try:
-      sock.connect(str(networkd.SOCKET))
+      sock.connect(str(SOCKET))
     except OSError:  # it isn't up yet
       sock.close()
       return
