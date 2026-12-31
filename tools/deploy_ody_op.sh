@@ -114,7 +114,8 @@ parent_status=\$(git status --porcelain)
 opendbc_status=\$(git -C opendbc_repo status --porcelain)
 venv_bad_owner=\$(find .venv -xdev ! -user comma -print -quit 2>/dev/null || true)
 alpha=\$(cat /data/params/d/AlphaLongitudinalEnabled 2>/dev/null || true)
-failed=\$(systemctl --failed --no-legend)
+failed=\$(if command -v systemctl >/dev/null 2>&1; then systemctl --failed --no-legend; fi)
+comma_service=\$(if command -v systemctl >/dev/null 2>&1; then systemctl is-active comma.service; elif command -v sv >/dev/null 2>&1; then status=\$(sv status comma 2>&1 || true); case \"\$status\" in run:*) echo active ;; *) echo \"\$status\" ;; esac; else echo unknown; fi)
 printf '%s\n' \
   \"branch=\$branch\" \"parent_commit=\$parent\" \"gitlink_commit=\$gitlink\" \
   \"opendbc_commit=\$opendbc\" \"origin=\$origin\" \
@@ -125,7 +126,7 @@ printf '%s\n' \
   \"UpdaterState=\$(cat /data/params/d/UpdaterState 2>/dev/null || true)\" \
   \"UpdateAvailable=\$(cat /data/params/d/UpdateAvailable 2>/dev/null || true)\" \
   \"LastUpdateException=\$(cat /data/params/d/LastUpdateException 2>/dev/null || true)\" \
-  \"comma_service=\$(systemctl is-active comma.service)\" \
+  \"comma_service=\$comma_service\" \
   \"manager_processes=\$(ps -C python3 -o args= | grep -c '^python3 ./manager.py$')\" \
   \"pandad_processes=\$(pgrep -xc pandad)\" \"failed_services=\$failed\"
 test \"\$branch\" = '$BRANCH'
@@ -140,7 +141,7 @@ $OFFROAD_CHECK
 test \"\$(cat /data/params/d/UpdaterTargetBranch 2>/dev/null || true)\" = '$BRANCH'
 test \"\$(cat /data/params/d/UpdaterState 2>/dev/null || true)\" = idle
 test \"\$(cat /data/params/d/UpdateAvailable 2>/dev/null || true)\" = 0
-test \"\$(systemctl is-active comma.service)\" = active
+test \"\$comma_service\" = active
 test \"\$(ps -C python3 -o args= | grep -c '^python3 ./manager.py$')\" -ge 1
 test \"\$(pgrep -xc pandad)\" -ge 1
 test -z \"\$failed\"

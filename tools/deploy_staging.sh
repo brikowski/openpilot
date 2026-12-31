@@ -78,8 +78,9 @@ for key in UpdaterTargetBranch UpdaterState UpdateAvailable LastUpdateException 
   value=\$(cat \"/data/params/d/\$key\" 2>/dev/null || true)
   printf '%s=%s\\n' \"\$key\" \"\$value\"
 done
-failed=\$(systemctl --failed --no-legend)
-printf '%s\\n' \"failed_services=\$failed\"
+failed=\$(if command -v systemctl >/dev/null 2>&1; then systemctl --failed --no-legend; fi)
+comma_service=\$(if command -v systemctl >/dev/null 2>&1; then systemctl is-active comma.service; elif command -v sv >/dev/null 2>&1; then status=\$(sv status comma 2>&1 || true); case \"\$status\" in run:*) echo active ;; *) echo \"\$status\" ;; esac; else echo unknown; fi)
+printf '%s\\n' \"comma_service=\$comma_service\" \"failed_services=\$failed\"
 test \"\$branch\" = staging
 test \"\$origin\" = '$STAGING_REMOTE'
 test \"\$sunnypilot\" = '$STAGING_REMOTE'
@@ -87,6 +88,7 @@ test \"\$(cat /data/params/d/UpdaterTargetBranch 2>/dev/null || true)\" = stagin
 test \"\$(cat /data/params/d/UpdaterState 2>/dev/null || true)\" = idle
 test \"\$(cat /data/params/d/UpdateAvailable 2>/dev/null || true)\" = 0
 test \"\$(cat /data/params/d/AlphaLongitudinalEnabled 2>/dev/null || true)\" = 0
+test \"\$comma_service\" = active
 test -z \"\$failed\"
 "
 }

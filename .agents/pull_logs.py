@@ -107,13 +107,14 @@ def local_routes():
 
 def _uploader_snapshot(rid, root="/data/proton-log-backup"):
   """Read-only device probe, sent over stdin; return no credentials or raw client output."""
-  import runpy
-  import types
   import json
   import math
+  import runpy
+  import shutil
   import sqlite3
   import subprocess
   import time
+  import types
   from pathlib import Path
 
   root = Path(root)
@@ -123,8 +124,15 @@ def _uploader_snapshot(rid, root="/data/proton-log-backup"):
   backup = types.SimpleNamespace(**runpy.run_path(str(script)))
   result = {"installed": True, "enabled": backup.read_config(root) is not None,
             "saved_session": backup.has_session(root)}
-  service = subprocess.run(["systemctl", "is-active", "proton-log-backup.service"], capture_output=True, text=True, timeout=10)
-  result["service_active"] = service.returncode == 0
+  if shutil.which("systemctl"):
+    service = subprocess.run(["systemctl", "is-active", "proton-log-backup.service"], capture_output=True, text=True, timeout=10)
+    result["service_active"] = service.returncode == 0
+  else:
+    try:
+      service = subprocess.run(["pgrep", "-f", "/data/proton-log-backup/comma_log_backup.py"], capture_output=True, text=True, timeout=10)
+      result["service_active"] = service.returncode == 0
+    except OSError:
+      result["service_active"] = False
   try:
     status = json.loads((root / "status.json").read_text())
     states = {"checking", "uploading", "complete", "pending", "disabled", "waiting_wifi", "sign_in", "retrying"}
@@ -162,13 +170,24 @@ def _uploader_snapshot(rid, root="/data/proton-log-backup"):
   finally:
     if receipts:
       receipts.close()
-  journal = subprocess.run(["journalctl", "-u", "proton-log-backup.service", "-n", "40", "--no-pager", "-o", "cat"],
-                           capture_output=True, text=True, timeout=10)
   # Never save raw CLI/journal text. These are the worker's fixed, credential-free errors.
   errors = ("Proton command timed out; will retry", "Proton unavailable: check sign-in, connection and quota; will retry",
             "unrecognized Proton metadata; leaving backup unconfirmed", "remote rlog digest differs; leaving backup unconfirmed")
-  result["recent_errors"] = [message for message in errors if message in journal.stdout]
-  result["journal_available"] = journal.returncode == 0
+  if shutil.which("journalctl"):
+    journal = subprocess.run(["journalctl", "-u", "proton-log-backup.service", "-n", "40", "--no-pager", "-o", "cat"],
+                             capture_output=True, text=True, timeout=10)
+    log_text = journal.stdout
+    result["journal_available"] = journal.returncode == 0
+  else:
+    messages = Path("/var/log/messages")
+    try:
+      lines = [line for line in messages.read_text(errors="replace").splitlines()[-500:] if "proton-log-backup" in line]
+      log_text = "\n".join(lines[-40:])
+      result["journal_available"] = True
+    except OSError:
+      log_text = ""
+      result["journal_available"] = False
+  result["recent_errors"] = [message for message in errors if message in log_text]
   return result
 
 

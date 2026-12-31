@@ -194,7 +194,7 @@ def test_manual_decoder_checks_source_semantics_and_actual_checksum(monkeypatch)
   assert bad_packets == 1
   np.testing.assert_array_equal(d['wire'][:, 1:3], [[-3072, 1], [0, 0]])
   from pathlib import Path
-  source = Path('opendbc_repo/opendbc/dbc/generator/honda/_bosch_2018.dbc').read_text()
+  source = (Path(__file__).resolve().parent.parent / 'opendbc_repo/opendbc/dbc/generator/honda/_bosch_2018.dbc').read_text()
   monkeypatch.setattr('compare_lateral_response.subprocess.run', lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout=source))
   assert can_schema_verified('a'*40)
   source = source.replace('7|16@0-', '7|16@0+')

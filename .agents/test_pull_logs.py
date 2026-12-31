@@ -644,6 +644,8 @@ def test_uploader_probe_reports_receipts_and_safe_errors_without_mutation(monkey
   def run(command, **kwargs):
     commands.append(command)
     return subprocess.CompletedProcess(command, 0, "Proton command timed out; will retry\nsecret client output", "")
+  import shutil
+  monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
   monkeypatch.setattr(pull_logs.subprocess, "run", run)
   result = pull_logs._uploader_snapshot(route, root)
   assert result["installed"] and result["enabled"] and result["saved_session"] and result["service_active"]
@@ -655,6 +657,31 @@ def test_uploader_probe_reports_receipts_and_safe_errors_without_mutation(monkey
   assert not any(word in json.dumps(result) for word in ("secret", "private-account", "private-uid"))
   assert {str(p): p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
   assert [command[0] for command in commands] == ["systemctl", "journalctl"]
+
+
+def test_uploader_probe_falls_back_to_pgrep_and_rsyslog_on_agnos21(tmp_path, monkeypatch):
+  import shutil
+  route = "0000004c--aaaaaaaaaa"
+  root = tmp_path / "proton-log-backup"
+  root.mkdir()
+  (root / "comma_log_backup.py").write_text(
+    """def read_config(r): return {'enabled': True}
+def has_session(r): return True
+def fingerprint(p): return 'fp'
+"""
+  )
+  (root / "status.json").write_text(json.dumps({"state": "waiting_wifi"}))
+  commands = []
+  def run(command, **kwargs):
+    commands.append(command)
+    return subprocess.CompletedProcess(command, 0, "1234\n", "")
+  monkeypatch.setattr(shutil, "which", lambda _name: None)
+  monkeypatch.setattr(pull_logs.subprocess, "run", run)
+  result = pull_logs._uploader_snapshot(route, root)
+  assert result["service_active"] is True
+  assert result["state"] == "waiting_wifi"
+  assert [command[0] for command in commands] == ["pgrep"]
+  assert isinstance(result["journal_available"], bool)
 
 
 
