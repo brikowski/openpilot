@@ -120,6 +120,9 @@ active safety rails.
     `slewing_from_previous_mode`, preventing cross-mode bias without step discontinuities.
   - Output uses calibrated headroom up to `BOSCH_GAS_MAX = 2000` (including during high-demand launches);
     warmup reconstructs the integral offset after accounting for current proportional reduction.
+  - Positive-request active gas remains feedback-eligible when downhill grade compensation clamps
+    feedforward to `BOSCH_GAS_LOOKUP_BP[0]`, keeping gas feedback active and slewing within
+    `[0, BOSCH_GAS_MAX]` instead of resetting on the map-floor boundary.
 
 ### Passive coast learning and downhill release
 
