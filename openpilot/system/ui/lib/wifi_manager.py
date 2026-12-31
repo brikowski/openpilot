@@ -4,7 +4,6 @@ import socket
 import subprocess
 import threading
 import time
-import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
@@ -22,6 +21,7 @@ SOCKET = Path("/run/networkd/socket")  # networkd is in AGNOS
 WIFI_IFACE = "wlan0"
 
 SCAN_PERIOD_SECONDS = 5
+AUTO_OPEN_SCAN_WINDOW_SECONDS = 7
 AUTO_OPEN_SCAN_SECONDS = 30
 AUTO_OPEN_CONNECT_SECONDS = 30
 AUTO_OPEN_RETRY_SECONDS = 15 * 60
@@ -41,8 +41,8 @@ AUTO_OPEN_PROBE_URLS = (
 
 # what networkd sends
 NO_STATE: dict[str, Any] = {
-  "ssid": None, "connected": False, "ip": "", "metered": 0, "networks": [], "networks_seq": 0,
-  "saved": [], "wrong_password": None, "hotspot": False, "hotspot_password": "", "ephemeral": None, "seen": 0,
+  "ssid": None, "connected": False, "ip": "", "metered": 0, "networks": [],
+  "saved": [], "wrong_password": None, "hotspot": False, "hotspot_password": "", "seen": 0,
 }
 
 
@@ -87,7 +87,6 @@ class WifiState:
 @dataclass
 class AutoOpenConnection:
   ssid: str
-  token: str
   deadline: float
   next_check: float = 0.0
   verified: bool = False
@@ -124,8 +123,9 @@ class WifiManager:
 
     self._sock: socket.socket | None = None
     self._sent = 0
-    self._sent_auto_open_scan = 0.0
-    self._supports_ephemeral = False
+    self._networkd_active = False
+    self._bg_scan_until = 0.0
+    self._next_bg_scan = 0.0
     self._state: dict[str, Any] = dict(NO_STATE)  # what the user just picked is in here at once
     self._networks: list[Network] = []  # an unsorted list of available Networks. a Network can be comprised of multiple APs
     self._forgetting: list[str] = []
@@ -253,7 +253,8 @@ class WifiManager:
 
   def is_connection_saved(self, ssid: str) -> bool:
     with self._lock:
-      return ssid in self._state["saved"]
+      auto_open_ssid = self._auto_open_connection.ssid if self._auto_open_connection is not None else None
+      return ssid in self._state["saved"] and ssid != auto_open_ssid
 
   # *** requests ***
 
@@ -274,40 +275,88 @@ class WifiManager:
       except OSError:
         self._disconnect()
 
+  def _read_persisted_auto_open_ssid(self) -> str | None:
+    if self._params is None:
+      return None
+    try:
+      value = self._params.get("AutoOpenWifiSsid")
+    except (KeyError, OSError):
+      return None
+    return value if isinstance(value, str) and value else None
+
+  def _write_persisted_auto_open_ssid(self, ssid: str | None):
+    if self._params is None:
+      return
+    try:
+      if ssid:
+        self._params.put("AutoOpenWifiSsid", ssid, block=True)
+      else:
+        self._params.remove("AutoOpenWifiSsid")
+    except (KeyError, OSError):
+      pass
+
+  def _forget_auto_open_ssid(self, ssid: str, *, clear_state: bool = False):
+    with self._lock:
+      state_update: dict[str, Any] = {"ssid": None, "connected": False, "ip": ""} if clear_state and self._state["ssid"] == ssid else {}
+      self._request("forget", ssid, **state_update)
+
   def set_active(self, active: bool):
     with self._lock:
       self._active = active
+      if not active:
+        self._bg_scan_until = 0.0
+        period = self._desired_auto_open_scan()
+        self._next_bg_scan = time.monotonic() + period if period is not None else 0.0
       self._request("active", active, **({} if active else {"wrong_password": None}))  # no dialog when it's opened hours later
-    self._sync_auto_open_scan()
+      self._networkd_active = active
 
   def set_ipv4_forward(self, enabled: bool):
     self._ipv4_forward = enabled
 
   def connect_to_network(self, ssid: str, password: str, hidden: bool = False):
     with self._lock:
+      old_open = self._auto_open_connection.ssid if self._auto_open_connection is not None else None
+      self._auto_open_connection = None
+      self._write_persisted_auto_open_ssid(None)
       self._auto_open_cooldown.pop(ssid, None)
       self._auto_open_failures.pop(ssid, None)
       self._user_epoch += 1
-      self._request("connect", ssid, password, hidden, ssid=ssid, connected=False, ip="", hotspot=False, wrong_password="", ephemeral=None)
+      self._request("connect", ssid, password, hidden, ssid=ssid, connected=False, ip="", hotspot=False, wrong_password="")
+      if old_open is not None and old_open != ssid and old_open in self._state["saved"]:
+        self._send("forget", old_open)
 
   def activate_connection(self, ssid: str):
     with self._lock:
+      old_open = self._auto_open_connection.ssid if self._auto_open_connection is not None else None
+      self._auto_open_connection = None
+      self._write_persisted_auto_open_ssid(None)
       self._auto_open_cooldown.pop(ssid, None)
       self._auto_open_failures.pop(ssid, None)
       self._saved_handoff_cooldown.pop(ssid, None)
       self._user_epoch += 1
-      self._request("activate", ssid, ssid=ssid, connected=False, ip="", hotspot=False, wrong_password="", ephemeral=None)
+      self._request("activate", ssid, ssid=ssid, connected=False, ip="", hotspot=False, wrong_password="")
+      if old_open is not None and old_open != ssid and old_open in self._state["saved"]:
+        self._send("forget", old_open)
 
   def forget_connection(self, ssid: str):
     with self._lock:
+      if self._auto_open_connection is not None and self._auto_open_connection.ssid == ssid:
+        self._auto_open_connection = None
+        self._write_persisted_auto_open_ssid(None)
       self._auto_open_cooldown[ssid] = time.monotonic() + AUTO_OPEN_RETRY_SECONDS
       self._forgetting.append(ssid)
       self._request("forget", ssid)
 
   def set_tethering_active(self, active: bool):
     with self._lock:
+      old_open = self._auto_open_connection.ssid if (active and self._auto_open_connection is not None) else None
+      if active:
+        self._auto_open_connection = None
+        self._write_persisted_auto_open_ssid(None)
       self._user_epoch += 1
-      self._request("hotspot", active, self._tethering_ssid, self._ipv4_forward, ssid=None, connected=False, ip="", hotspot=active, ephemeral=None)
+      self._request("hotspot", active, self._tethering_ssid, self._ipv4_forward, ssid=None, connected=False, ip="", hotspot=active)
+      if old_open is not None and old_open in self._state["saved"]:
+        self._send("forget", old_open)
 
   def set_tethering_password(self, password: str):
     self._request("hotspot_password", self._tethering_ssid, password)
@@ -332,24 +381,29 @@ class WifiManager:
         cloudlog.exception("Wi-Fi background poll/auto-connect failed")
       time.sleep(0.5)
 
-  def _desired_auto_open_scan(self) -> float:
+  def _desired_auto_open_scan(self) -> float | None:
     with self._lock:
       if self._active or not self.auto_connect_open_wifi or self._state["hotspot"]:
-        return 0.0
+        return None
       if self._auto_open_connection is not None:
         return float(AUTO_OPEN_SAVED_SCAN_SECONDS)
       if self._state["ssid"] is None and not self._state["connected"]:
         return float(AUTO_OPEN_SCAN_SECONDS)
-      return 0.0
+      return None
 
   def _sync_auto_open_scan(self):
     with self._lock:
-      if not self._supports_ephemeral:
-        return
-      desired = self._desired_auto_open_scan()
-      if desired != self._sent_auto_open_scan and self._sock is not None:
-        self._send("auto_open_scan", desired)
-        self._sent_auto_open_scan = desired
+      now = time.monotonic()
+      period = self._desired_auto_open_scan()
+      if period is None:
+        self._bg_scan_until = 0.0
+      elif now >= self._next_bg_scan and now >= self._bg_scan_until:
+        self._bg_scan_until = now + AUTO_OPEN_SCAN_WINDOW_SECONDS
+        self._next_bg_scan = now + period
+      desired_active = self._active or (now < self._bg_scan_until)
+      if self._sock is not None and desired_active != self._networkd_active:
+        self._send("active", desired_active)
+        self._networkd_active = desired_active
 
   def _visible_saved_networks(self, saved: set[str], networks: list[Network]) -> list[Network]:
     return [n for n in networks if n.ssid in saved and n.ssid != self._tethering_ssid and n.strength >= AUTO_OPEN_MIN_STRENGTH]
@@ -362,19 +416,19 @@ class WifiManager:
     self._auto_open_cooldown[ssid] = time.monotonic() + seconds
     return seconds
 
-  def _clear_auto_open_connection(self, *, deactivate: bool = True, cooldown: bool = True,
+  def _clear_auto_open_connection(self, *, deactivate: bool = True, forget_if_saved: bool = False, cooldown: bool = True,
                                   cooldown_seconds: float | None = None, reset_idle: bool = True, reason: str = ""):
     with self._lock:
       connection = self._auto_open_connection
       if connection is not None:
         delay = self._cooldown_auto_open_ssid(connection.ssid, cooldown_seconds) if cooldown else 0.0
-        if deactivate:
-          # Use the exact token, never the SSID: a manual connection may have replaced it during the probe.
-          state_update = ({"ssid": None, "connected": False, "ip": "", "ephemeral": None}
-                          if self._state["ephemeral"] == connection.token else {})
-          self._request("cancel_ephemeral", connection.token, **state_update)
-        cloudlog.info(f"Auto-open Wi-Fi cleared {connection.ssid!r}: reason={reason or 'unknown'}, cooldown={int(delay)}s")
         self._auto_open_connection = None
+        self._write_persisted_auto_open_ssid(None)
+        if deactivate:
+          self._forget_auto_open_ssid(connection.ssid, clear_state=True)
+        elif forget_if_saved and connection.ssid in self._state["saved"]:
+          self._forget_auto_open_ssid(connection.ssid, clear_state=False)
+        cloudlog.info(f"Auto-open Wi-Fi cleared {connection.ssid!r}: reason={reason or 'unknown'}, cooldown={int(delay)}s")
       if reset_idle:
         self._auto_open_idle_since = time.monotonic()
 
@@ -395,19 +449,21 @@ class WifiManager:
     return False
 
   def _handoff_to_saved_network(self, connection: AutoOpenConnection, epoch: int, saved: set[str], networks: list[Network]) -> bool:
-    candidates = [n for n in self._visible_saved_networks(saved, networks)
+    candidates = [n for n in self._visible_saved_networks(saved - {connection.ssid}, networks)
                   if n.ssid not in connection.initial_saved_ssids and n.ssid not in self._saved_handoff_cooldown]
     if not candidates:
       return False
     target = max(candidates, key=lambda n: n.strength)
     with self._lock:
       if (self._user_epoch != epoch or not self.auto_connect_open_wifi or
-          self._auto_open_connection is not connection or self._state["ephemeral"] != connection.token):
+          self._auto_open_connection is not connection or self._state["ssid"] != connection.ssid):
         return False
       self._saved_handoff_cooldown[target.ssid] = time.monotonic() + AUTO_OPEN_SAVED_HANDOFF_COOLDOWN_SECONDS
-      self._request("activate", target.ssid, ssid=target.ssid, connected=False, ip="", hotspot=False, wrong_password="", ephemeral=None)
-      cloudlog.info(f"Auto-open Wi-Fi handing off from {connection.ssid!r} to saved network {target.ssid!r} (strength={target.strength})")
       self._auto_open_connection = None
+      self._write_persisted_auto_open_ssid(None)
+      self._request("activate", target.ssid, ssid=target.ssid, connected=False, ip="", hotspot=False, wrong_password="")
+      self._send("forget", connection.ssid)
+      cloudlog.info(f"Auto-open Wi-Fi handing off from {connection.ssid!r} to saved network {target.ssid!r} (strength={target.strength})")
       self._auto_open_idle_since = time.monotonic()
       return True
 
@@ -416,11 +472,21 @@ class WifiManager:
     with self._lock:
       self._auto_open_cooldown = {ssid: until for ssid, until in self._auto_open_cooldown.items() if until > now}
       self._saved_handoff_cooldown = {ssid: until for ssid, until in self._saved_handoff_cooldown.items() if until > now}
+      if self._auto_open_connection is None and self._sock is not None:
+        persisted = self._read_persisted_auto_open_ssid()
+        if persisted:
+          if self._state["ssid"] == persisted and not self._state["hotspot"] and self.auto_connect_open_wifi:
+            self._auto_open_connection = AutoOpenConnection(persisted, now + AUTO_OPEN_CONNECT_SECONDS)
+            cloudlog.info(f"Auto-open Wi-Fi resumed tracking {persisted!r}")
+          else:
+            if persisted in self._state["saved"]:
+              self._send("forget", persisted)
+            self._write_persisted_auto_open_ssid(None)
+            cloudlog.info(f"Auto-open Wi-Fi cleaned up stale persisted network {persisted!r}")
+            return
       if not self.auto_connect_open_wifi:
         self._clear_auto_open_connection(deactivate=True, cooldown=False, reset_idle=True, reason="disabled")
         self._auto_open_seen_since.clear()
-        return
-      if not self._supports_ephemeral:
         return
       epoch = self._user_epoch
       state = dict(self._state)
@@ -428,19 +494,19 @@ class WifiManager:
       networks = list(self._networks)
       connection = self._auto_open_connection
 
-    visible_saved = self._visible_saved_networks(saved, networks)
+    visible_saved = self._visible_saved_networks(saved - ({connection.ssid} if connection is not None else set()), networks)
     ssid = state["ssid"]
     connected = state["connected"]
     hotspot = state["hotspot"]
-    ephemeral = state["ephemeral"]
 
     if connection is not None:
-      if (ssid is not None or hotspot) and ephemeral != connection.token:
-        self._clear_auto_open_connection(deactivate=False, cooldown=False, reset_idle=True, reason="replaced")
-      elif ephemeral != connection.token:
+      if (ssid is not None and ssid != connection.ssid) or hotspot:
+        self._clear_auto_open_connection(deactivate=False, forget_if_saved=True, cooldown=False, reset_idle=True, reason="replaced")
+      elif ssid != connection.ssid:
         was_clean_drop = connection.verified
         self._clear_auto_open_connection(
           deactivate=False,
+          forget_if_saved=True,
           cooldown=True,
           cooldown_seconds=AUTO_OPEN_DROPPED_RETRY_SECONDS if was_clean_drop else None,
           reset_idle=bool(visible_saved),
@@ -479,7 +545,7 @@ class WifiManager:
         self._clear_auto_open_connection(deactivate=True, cooldown=True, reset_idle=bool(visible_saved), reason="connect_timeout")
       return
 
-    if ssid is not None or connected or hotspot or ephemeral is not None:
+    if ssid is not None or connected or hotspot:
       with self._lock:
         self._auto_open_idle_since = now
         self._auto_open_seen_since.clear()
@@ -503,13 +569,14 @@ class WifiManager:
       network = max(candidates, key=lambda n: n.strength)
       initial_saved = frozenset(n.ssid for n in visible_saved)
       if (self._user_epoch != epoch or not self.auto_connect_open_wifi or
-          self._state["ssid"] is not None or self._state["connected"] or self._state["hotspot"] or self._state["ephemeral"] is not None):
+          self._state["ssid"] is not None or self._state["connected"] or self._state["hotspot"]):
         return
-      token = uuid.uuid4().hex
-      self._request("connect_ephemeral", network.ssid, token, ssid=network.ssid, connected=False, ip="",
-                    hotspot=False, wrong_password="", ephemeral=token)
-      self._auto_open_connection = AutoOpenConnection(network.ssid, token, time.monotonic() + AUTO_OPEN_CONNECT_SECONDS,
+      self._write_persisted_auto_open_ssid(network.ssid)
+      self._request("connect", network.ssid, "", False, ssid=network.ssid, connected=False, ip="",
+                    hotspot=False, wrong_password="")
+      self._auto_open_connection = AutoOpenConnection(network.ssid, time.monotonic() + AUTO_OPEN_CONNECT_SECONDS,
                                                       initial_saved_ssids=initial_saved)
+      self._next_bg_scan = max(self._next_bg_scan, time.monotonic() + AUTO_OPEN_SAVED_SCAN_SECONDS)
       cloudlog.info(f"Auto-open Wi-Fi connecting to {network.ssid!r} (strength={network.strength})")
 
   # *** networkd's state ***
@@ -523,14 +590,15 @@ class WifiManager:
     except OSError:  # it isn't up yet
       sock.close()
       return
-    self._sock, self._sent, self._sent_auto_open_scan = sock, 0, 0.0
+    self._sock, self._sent = sock, 0
     self._send("active", self._active)
+    self._networkd_active = self._active
 
   def _disconnect(self):
     if self._sock is not None:
       self._sock.close()
       self._sock = None
-    self._sent_auto_open_scan = 0.0
+    self._networkd_active = False
 
   def _poll_socket(self):
     with self._lock:
@@ -541,9 +609,7 @@ class WifiManager:
         while self._sock is not None:
           if not (data := self._sock.recv(1 << 20)):
             raise ConnectionResetError
-          raw = json.loads(data)
-          self._supports_ephemeral = "ephemeral" in raw
-          state = {**NO_STATE, **raw}
+          state = {**NO_STATE, **json.loads(data)}
           if state["seen"] == self._sent:  # or it's from before our last request
             latest = state
       except BlockingIOError:
@@ -553,7 +619,7 @@ class WifiManager:
       if latest is not None:
         self._update(latest)
       elif self._sock is None and (self.wifi_state != WifiState() or self._forgetting):
-        self._update({**self._state, "ssid": None, "connected": False, "ip": "", "hotspot": False, "ephemeral": None})
+        self._update({**self._state, "ssid": None, "connected": False, "ip": "", "hotspot": False})
 
   def process_callbacks(self):
     # Call from UI thread to follow networkd and run any pending callbacks
@@ -577,9 +643,9 @@ class WifiManager:
 
   def _update(self, state: dict[str, Any]):
     prev, prev_wrong = self.wifi_state, self._state["wrong_password"]
-    prev_seq, prev_networks = self._state.get("networks_seq", 0), self._state["networks"]
+    prev_networks = self._state["networks"]
     self._state = state
-    if state.get("networks_seq", 0) != prev_seq or state["networks"] != prev_networks:
+    if state["networks"] != prev_networks or getattr(self, "_networkd_active", False):
       self._last_networks_update = time.monotonic()
     self._networks = parse_scan_results(state["networks"], state["ssid"] if state["hotspot"] else None)
     if self._active:

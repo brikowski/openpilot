@@ -7,7 +7,6 @@ from unittest.mock import Mock
 import pytest
 
 from openpilot.common.params import Params
-from openpilot.system import networkd
 from openpilot.system.ui.lib.wifi_manager import (
   AUTO_OPEN_DROPPED_RETRY_SECONDS,
   AUTO_OPEN_MAX_RETRY_SECONDS,
@@ -20,8 +19,10 @@ from openpilot.system.ui.lib.wifi_manager import (
   AUTO_OPEN_SAVED_SCAN_SECONDS,
   AUTO_OPEN_SCAN_SECONDS,
   AUTO_OPEN_SCAN_STALE_SECONDS,
+  AUTO_OPEN_SCAN_WINDOW_SECONDS,
   NO_STATE,
   SCAN_PERIOD_SECONDS,
+  WIFI_IFACE,
   Network,
   SecurityType,
   WifiManager,
@@ -38,8 +39,9 @@ def wifi(tmp_path, monkeypatch):
   wm._lock = threading.RLock()
   wm._sock = Mock()
   wm._sent = 0
-  wm._sent_auto_open_scan = 0.0
-  wm._supports_ephemeral = True
+  wm._networkd_active = False
+  wm._bg_scan_until = 0.0
+  wm._next_bg_scan = 0.0
   wm._params = Params(str(tmp_path / "params"))
   wm._state = {**NO_STATE, "saved": ["Home"]}
   wm._networks = [Network("Cafe", 50, SecurityType.OPEN, False)]
@@ -65,21 +67,30 @@ def wifi(tmp_path, monkeypatch):
   monkeypatch.setattr("openpilot.system.ui.lib.wifi_manager.time.monotonic", lambda: clock[0])
 
   sent: list[list] = []
-  wm._sock.send.side_effect = lambda data: sent.append(json.loads(data.decode()))
+
+  def fake_send(data):
+    msg = json.loads(data.decode())
+    sent.append(msg)
+    if msg[0] == "forget" and msg[1] in wm._state["saved"]:
+      wm._state = {**wm._state, "saved": [s for s in wm._state["saved"] if s != msg[1]]}
+
+  wm._sock.send.side_effect = fake_send
 
   def calls(name: str) -> list[list]:
     return [msg for msg in sent if msg[0] == name]
 
-  def connected(token: str | None = None, ssid: str | None = None, ip: str = "10.0.0.2", is_connected: bool = True,
+  def connected(ssid: str | None = None, ip: str = "10.0.0.2", is_connected: bool = True,
                 auto_open: bool = True):
-    if auto_open and token is None and wm._auto_open_connection is not None:
-      token = wm._auto_open_connection.token
-      ssid = ssid or wm._auto_open_connection.ssid
+    if auto_open and ssid is None and wm._auto_open_connection is not None:
+      ssid = wm._auto_open_connection.ssid
+    saved = list(wm._state["saved"])
+    if is_connected and ssid and ssid not in saved:
+      saved.append(ssid)
     wm._state = {**wm._state, "ssid": ssid, "connected": is_connected, "ip": ip if is_connected else "",
-                 "hotspot": False, "ephemeral": token}
+                 "hotspot": False, "saved": saved}
 
   def disconnected():
-    wm._state = {**wm._state, "ssid": None, "connected": False, "ip": "", "hotspot": False, "ephemeral": None}
+    wm._state = {**wm._state, "ssid": None, "connected": False, "ip": "", "hotspot": False}
 
   return SimpleNamespace(wm=wm, clock=clock, sent=sent, calls=calls, connected=connected, disconnected=disconnected)
 
@@ -91,11 +102,11 @@ def test_default_enabled_and_persistent_opt_out(wifi, tmp_path):
   assert not wm.auto_connect_open_wifi
   assert Params(str(tmp_path / "params")).get_bool("DisableAutoConnectOpenWifi")
   wm._auto_connect_open_network()
-  assert not wifi.calls("connect_ephemeral")
+  assert not wifi.calls("connect")
   wm.set_auto_connect_open_wifi(True)
   wifi.clock[0] += 30.0
   wm._auto_connect_open_network()
-  assert len(wifi.calls("connect_ephemeral")) == 1
+  assert len(wifi.calls("connect")) == 1
 
 
 def test_saved_network_grace_and_strongest_eligible_open_network(wifi):
@@ -110,27 +121,26 @@ def test_saved_network_grace_and_strongest_eligible_open_network(wifi):
   wm._auto_open_cooldown["Blocked"] = 100.0
   wifi.clock[0] = 29.0
   wm._auto_connect_open_network()
-  assert not wifi.calls("connect_ephemeral")
+  assert not wifi.calls("connect")
   wifi.clock[0] = 30.0
   wm._auto_connect_open_network()
-  cmd, ssid, token = wifi.calls("connect_ephemeral")[0]
-  assert cmd == "connect_ephemeral"
-  assert ssid == "Library"
-  assert token == wm._auto_open_connection.token
-  assert "Library" not in wm._state["saved"]
+  cmd, ssid, password, hidden = wifi.calls("connect")[0]
+  assert (cmd, ssid, password, hidden) == ("connect", "Library", "", False)
+  assert wm._auto_open_connection.ssid == "Library"
+  assert wm._params.get("AutoOpenWifiSsid") == "Library"
+  assert not wm.is_connection_saved("Library")
 
 
 @pytest.mark.parametrize("state", [
   {"ssid": "Home", "connected": True},
   {"ssid": "Home", "connected": False},
   {"hotspot": True},
-  {"ephemeral": "other-token"},
 ])
 def test_never_replaces_an_existing_connection_or_hotspot(wifi, state):
   wifi.wm._state = {**wifi.wm._state, **state}
   wifi.wm._auto_connect_open_network()
-  assert not wifi.calls("connect_ephemeral")
-  assert not wifi.calls("cancel_ephemeral")
+  assert not wifi.calls("connect")
+  assert not wifi.calls("forget")
 
 
 def test_manual_selection_while_waiting_for_lock_wins(wifi):
@@ -146,64 +156,109 @@ def test_manual_selection_while_waiting_for_lock_wins(wifi):
 
   wm._lock = ManualActionLock()
   wm._auto_connect_open_network()
-  assert not wifi.calls("connect_ephemeral")
+  assert not wifi.calls("connect")
 
 
-def test_background_scan_period_transitions(wifi):
+def test_background_scan_pulses_over_stock_active_command(wifi):
   wm = wifi.wm
   wm._active = False
-  wm._sync_auto_open_scan()
-  assert wifi.calls("auto_open_scan")[-1] == ["auto_open_scan", float(AUTO_OPEN_SCAN_SECONDS)]
 
+  # Initial disconnected scan pulse starts immediately and turns off after the window.
+  wm._sync_auto_open_scan()
+  assert wifi.calls("active")[-1] == ["active", True]
+  assert wm._networkd_active is True
+  wifi.clock[0] += AUTO_OPEN_SCAN_WINDOW_SECONDS - 1
+  wm._sync_auto_open_scan()
+  assert wm._networkd_active is True
+  wifi.clock[0] += 1
+  wm._sync_auto_open_scan()
+  assert wifi.calls("active")[-1] == ["active", False]
+  assert wm._networkd_active is False
+
+  # Does not re-pulse until AUTO_OPEN_SCAN_SECONDS elapses.
+  wifi.clock[0] += AUTO_OPEN_SCAN_SECONDS - AUTO_OPEN_SCAN_WINDOW_SECONDS - 1
+  wm._sync_auto_open_scan()
+  assert wm._networkd_active is False
+  wifi.clock[0] += 1
+  wm._sync_auto_open_scan()
+  assert wifi.calls("active")[-1] == ["active", True]
+
+  # Connected auto-open network uses the longer AUTO_OPEN_SAVED_SCAN_SECONDS cadence.
   wm._auto_connect_open_network()
   wifi.connected()
+  wifi.clock[0] += AUTO_OPEN_SCAN_WINDOW_SECONDS
   wm._sync_auto_open_scan()
-  assert wifi.calls("auto_open_scan")[-1] == ["auto_open_scan", float(AUTO_OPEN_SAVED_SCAN_SECONDS)]
-
-  wm._active = True
+  assert wifi.calls("active")[-1] == ["active", False]
+  wifi.clock[0] += AUTO_OPEN_SAVED_SCAN_SECONDS - AUTO_OPEN_SCAN_WINDOW_SECONDS - 1
   wm._sync_auto_open_scan()
-  assert wifi.calls("auto_open_scan")[-1] == ["auto_open_scan", 0.0]
+  assert wm._networkd_active is False
+  wifi.clock[0] += 1
+  wm._sync_auto_open_scan()
+  assert wifi.calls("active")[-1] == ["active", True]
 
-  wm._active = False
+  # Closing UI turns networkd active off immediately; opt-out and hotspot suppress pulses.
+  wm.set_active(True)
+  assert wifi.calls("active")[-1] == ["active", True]
+  wm.set_active(False)
+  assert wifi.calls("active")[-1] == ["active", False]
+  assert wm._networkd_active is False
   wm.set_auto_connect_open_wifi(False)
+  wifi.clock[0] += AUTO_OPEN_SAVED_SCAN_SECONDS
   wm._sync_auto_open_scan()
-  assert wm._sent_auto_open_scan == 0.0
+  assert wm._networkd_active is False
 
-  # Graceful no-op when talking to stock networkd without ephemeral capability.
-  wifi.sent.clear()
-  wm._supports_ephemeral = False
-  wm.set_auto_connect_open_wifi(True)
-  wm._sync_auto_open_scan()
-  assert not wifi.calls("auto_open_scan")
+
+def test_persisted_auto_open_ssid_recovery_and_cleanup(wifi):
+  wm = wifi.wm
+  # Stale persisted SSID when disconnected is forgotten and cleared.
+  wm._params.put("AutoOpenWifiSsid", "OldCafe", block=True)
+  wm._state = {**wm._state, "saved": ["Home", "OldCafe"]}
   wm._auto_connect_open_network()
-  assert not wifi.calls("connect_ephemeral")
+  assert wifi.calls("forget")[-1] == ["forget", "OldCafe"]
+  assert wm._params.get("AutoOpenWifiSsid") is None
+
+  # Persisted SSID still connected is adopted back and monitored.
+  wm._params.put("AutoOpenWifiSsid", "Cafe", block=True)
+  wifi.connected(ssid="Cafe")
+  wm._auto_connect_open_network()
+  assert wm._auto_open_connection is not None
+  assert wm._auto_open_connection.ssid == "Cafe"
+  assert wm._auto_open_connection.verified
+
+  # Disabling auto-open forgets the recovered SSID and clears the persisted param.
+  wm.set_auto_connect_open_wifi(False)
+  wm._auto_connect_open_network()
+  assert wifi.calls("forget")[-1] == ["forget", "Cafe"]
+  assert wm._params.get("AutoOpenWifiSsid") is None
+  assert wm._auto_open_connection is None
 
 
 @pytest.mark.parametrize("failure", ["timeout", "portal", "dropped_unverified"])
 def test_failed_attempt_is_temporarily_skipped(wifi, failure):
   wm = wifi.wm
   wm._auto_connect_open_network()
-  token = wm._auto_open_connection.token
   if failure == "timeout":
-    wifi.connected(token=token, ssid="Cafe", is_connected=False)
+    wifi.connected(ssid="Cafe", is_connected=False)
     wifi.clock[0] = 60.0
   elif failure == "portal":
-    wifi.connected(token=token, ssid="Cafe")
+    wifi.connected(ssid="Cafe")
     wm._wifi_has_internet.return_value = False
   else:
     wifi.disconnected()
   wm._auto_connect_open_network()
   if failure != "dropped_unverified":
-    assert wifi.calls("cancel_ephemeral")[-1] == ["cancel_ephemeral", token]
+    assert wifi.calls("forget")[-1] == ["forget", "Cafe"]
   assert wm._auto_open_connection is None
+  assert wm._params.get("AutoOpenWifiSsid") is None
   assert wm._auto_open_cooldown["Cafe"] == wifi.clock[0] + AUTO_OPEN_RETRY_SECONDS
+  assert not wm._forgetting
   wifi.disconnected()
   wifi.clock[0] += AUTO_OPEN_RETRY_SECONDS - 1
   wm._auto_connect_open_network()
-  assert len(wifi.calls("connect_ephemeral")) == 1
+  assert len(wifi.calls("connect")) == 1
   wifi.clock[0] += 1
   wm._auto_connect_open_network()
-  assert len(wifi.calls("connect_ephemeral")) == 2
+  assert len(wifi.calls("connect")) == 2
 
 
 def test_working_connection_stays_and_is_periodically_rechecked(wifi):
@@ -211,8 +266,10 @@ def test_working_connection_stays_and_is_periodically_rechecked(wifi):
   wm._auto_connect_open_network()
   wifi.connected()
   wm._auto_connect_open_network()
-  wm._wifi_has_internet.assert_called_once_with(networkd.IFACE)
+  wm._wifi_has_internet.assert_called_once_with(WIFI_IFACE)
   assert wm._auto_open_connection.verified
+  assert not wm.is_connection_saved("Cafe")
+  assert "Cafe" not in wm.saved_ssids
   wifi.clock[0] += AUTO_OPEN_RECHECK_SECONDS - 1
   wm._auto_connect_open_network()
   assert wm._wifi_has_internet.call_count == 1
@@ -223,7 +280,7 @@ def test_working_connection_stays_and_is_periodically_rechecked(wifi):
   wm._auto_connect_open_network()
   assert wm._wifi_has_internet.call_count == 2
   assert wm._auto_open_connection.failed_checks == 1
-  assert not wifi.calls("cancel_ephemeral")
+  assert not wifi.calls("forget")
   wifi.clock[0] += SCAN_PERIOD_SECONDS - 1
   wm._auto_connect_open_network()
   assert wm._wifi_has_internet.call_count == 2
@@ -232,17 +289,17 @@ def test_working_connection_stays_and_is_periodically_rechecked(wifi):
   wm._auto_connect_open_network()
   assert wm._wifi_has_internet.call_count == 3
   assert wm._auto_open_connection.failed_checks == 0
-  assert not wifi.calls("cancel_ephemeral")
+  assert not wifi.calls("forget")
 
   # Two consecutive failed rechecks disconnect and cool down the network.
   wifi.clock[0] += AUTO_OPEN_RECHECK_SECONDS
   wm._wifi_has_internet.return_value = False
   wm._auto_connect_open_network()
-  assert not wifi.calls("cancel_ephemeral")
+  assert not wifi.calls("forget")
   wifi.clock[0] += SCAN_PERIOD_SECONDS
   wm._auto_connect_open_network()
-  assert len(wifi.calls("connect_ephemeral")) == 1
-  assert len(wifi.calls("cancel_ephemeral")) == 1
+  assert len(wifi.calls("connect")) == 1
+  assert wifi.calls("forget")[-1] == ["forget", "Cafe"]
 
 
 def test_opt_out_disconnects_only_the_automatic_connection(wifi):
@@ -250,14 +307,13 @@ def test_opt_out_disconnects_only_the_automatic_connection(wifi):
   wm._auto_open_cooldown["Stale"] = 9999.0
   wm._auto_open_failures["Stale"] = 2
   wm._auto_connect_open_network()
-  token = wm._auto_open_connection.token
   wm.set_auto_connect_open_wifi(False)
   wm._auto_connect_open_network()
-  assert wifi.calls("cancel_ephemeral")[-1] == ["cancel_ephemeral", token]
+  assert wifi.calls("forget")[-1] == ["forget", "Cafe"]
   assert "Cafe" not in wm._auto_open_cooldown
   assert "Cafe" not in wm._auto_open_failures
   wm._auto_connect_open_network()
-  assert len(wifi.calls("cancel_ephemeral")) == 1
+  assert len(wifi.calls("forget")) == 1
   wm.set_auto_connect_open_wifi(True)
   assert wm._auto_open_cooldown == {}
   assert wm._auto_open_failures == {}
@@ -268,8 +324,7 @@ def test_opt_out_disconnects_only_the_automatic_connection(wifi):
 def test_failed_probe_cannot_disconnect_manual_replacement(wifi):
   wm = wifi.wm
   wm._auto_connect_open_network()
-  token = wm._auto_open_connection.token
-  wifi.connected(token=token, ssid="Cafe")
+  wifi.connected(ssid="Cafe")
 
   def manual_replacement(_interface):
     wm.activate_connection("Home")
@@ -277,7 +332,8 @@ def test_failed_probe_cannot_disconnect_manual_replacement(wifi):
 
   wm._wifi_has_internet.side_effect = manual_replacement
   wm._auto_connect_open_network()
-  assert wifi.calls("cancel_ephemeral")[-1] == ["cancel_ephemeral", token]
+  # activate("Home") is sent BEFORE forget("Cafe") so networkd switches away cleanly.
+  assert wifi.sent[-2:] == [["activate", "Home"], ["forget", "Cafe"]]
   assert wm.connecting_to_ssid == "Home"
 
 
@@ -285,10 +341,10 @@ def test_failed_probe_cannot_disconnect_manual_replacement(wifi):
 def test_connectivity_requires_verified_wifi_https_response(wifi, monkeypatch, code, returncode, expected):
   run = Mock(return_value=SimpleNamespace(stdout=code, returncode=returncode))
   monkeypatch.setattr("openpilot.system.ui.lib.wifi_manager.subprocess.run", run)
-  assert WifiManager._wifi_has_internet(wifi.wm, "wlan0") == expected
+  assert WifiManager._wifi_has_internet(wifi.wm, WIFI_IFACE) == expected
   command = run.call_args.args[0]
   assert command[0:2] == ["curl", "--disable"]
-  assert command[command.index("--interface") + 1] == "if!wlan0"
+  assert command[command.index("--interface") + 1] == f"if!{WIFI_IFACE}"
   assert command[command.index("--noproxy") + 1] == "*"
   assert command[command.index("--max-time") + 1] == "10"
   assert command[-1].startswith("https://")
@@ -298,7 +354,7 @@ def test_connectivity_requires_verified_wifi_https_response(wifi, monkeypatch, c
 @pytest.mark.parametrize("error", [OSError(), subprocess.TimeoutExpired("curl", 12)])
 def test_probe_failure_is_unusable_wifi(wifi, monkeypatch, error):
   monkeypatch.setattr("openpilot.system.ui.lib.wifi_manager.subprocess.run", Mock(side_effect=error))
-  assert not WifiManager._wifi_has_internet(wifi.wm, "wlan0")
+  assert not WifiManager._wifi_has_internet(wifi.wm, WIFI_IFACE)
   assert not WifiManager._wifi_has_internet(wifi.wm, "")
 
 
@@ -335,43 +391,44 @@ def test_weak_open_networks_are_skipped(wifi):
   wm = wifi.wm
   wm._networks = [Network("WeakCafe", AUTO_OPEN_MIN_STRENGTH - 1, SecurityType.OPEN, False)]
   wm._auto_connect_open_network()
-  assert not wifi.calls("connect_ephemeral")
+  assert not wifi.calls("connect")
   wm._networks.append(Network("Cafe", AUTO_OPEN_MIN_STRENGTH, SecurityType.OPEN, False))
   wm._auto_connect_open_network()
-  assert len(wifi.calls("connect_ephemeral")) == 1
-  assert wifi.calls("connect_ephemeral")[0][1] == "Cafe"
+  assert len(wifi.calls("connect")) == 1
+  assert wifi.calls("connect")[0][1] == "Cafe"
 
 
 def test_onroad_dwell_guard_avoids_driveby_networks(wifi):
   wm = wifi.wm
   wm._params.put_bool("IsOffroad", False, block=True)
   wm._auto_connect_open_network()
-  assert not wifi.calls("connect_ephemeral")
+  assert not wifi.calls("connect")
   wifi.clock[0] += AUTO_OPEN_ONROAD_DWELL_SECONDS - 1
   wm._auto_connect_open_network()
-  assert not wifi.calls("connect_ephemeral")
+  assert not wifi.calls("connect")
 
   # Vanishing between scans resets the dwell timer.
   wm._networks = []
   wm._auto_connect_open_network()
   wm._networks = [Network("Cafe", 60, SecurityType.OPEN, False)]
   wm._auto_connect_open_network()
-  assert not wifi.calls("connect_ephemeral")
+  assert not wifi.calls("connect")
   wifi.clock[0] += AUTO_OPEN_ONROAD_DWELL_SECONDS - 1
   wm._auto_connect_open_network()
-  assert not wifi.calls("connect_ephemeral")
+  assert not wifi.calls("connect")
   wifi.clock[0] += 1
   wm._auto_connect_open_network()
-  assert len(wifi.calls("connect_ephemeral")) == 1
+  assert len(wifi.calls("connect")) == 1
 
   # Offroad joins immediately once seen without extra dwell wait.
   wm._auto_open_connection = None
+  wm._write_persisted_auto_open_ssid(None)
   wm._auto_open_seen_since.clear()
   wifi.disconnected()
   wm._params.put_bool("IsOffroad", True, block=True)
   wm._networks = [Network("Library", 60, SecurityType.OPEN, False)]
   wm._auto_connect_open_network()
-  assert len(wifi.calls("connect_ephemeral")) == 2
+  assert len(wifi.calls("connect")) == 2
 
 
 def test_stale_scan_results_do_not_trigger_connection(wifi):
@@ -379,10 +436,10 @@ def test_stale_scan_results_do_not_trigger_connection(wifi):
   wm._last_networks_update = 0.0
   wifi.clock[0] = AUTO_OPEN_SCAN_STALE_SECONDS + 1
   wm._auto_connect_open_network()
-  assert not wifi.calls("connect_ephemeral")
+  assert not wifi.calls("connect")
   wm._last_networks_update = wifi.clock[0]
   wm._auto_connect_open_network()
-  assert len(wifi.calls("connect_ephemeral")) == 1
+  assert len(wifi.calls("connect")) == 1
 
 
 @pytest.mark.parametrize("saved_visible", [False, True])
@@ -400,11 +457,11 @@ def test_fast_fallback_after_portal_failure_respects_saved_network_visibility(wi
   wifi.disconnected()
   wm._auto_connect_open_network()
   if saved_visible:
-    assert len(wifi.calls("connect_ephemeral")) == 1
+    assert len(wifi.calls("connect")) == 1
     wifi.clock[0] += 30.0
     wm._auto_connect_open_network()
-  assert len(wifi.calls("connect_ephemeral")) == 2
-  assert wifi.calls("connect_ephemeral")[1][1] == "Cafe"
+  assert len(wifi.calls("connect")) == 2
+  assert wifi.calls("connect")[1][1] == "Cafe"
 
 
 def test_saved_network_handoff_prefers_newly_visible_saved_network(wifi):
@@ -417,28 +474,29 @@ def test_saved_network_handoff_prefers_newly_visible_saved_network(wifi):
   wm._auto_connect_open_network()
   assert not wifi.calls("activate")
 
-  # Previously invisible saved network appears -> hand off cleanly without blacklisting Cafe.
+  # Previously invisible saved network appears -> hand off cleanly and forget Cafe afterwards.
   wm._networks.extend([Network("Hotspot", 100, SecurityType.OPEN, True), Network("Home", 60, SecurityType.WPA, False)])
   wm._auto_connect_open_network()
-  assert wifi.calls("activate")[-1] == ["activate", "Home"]
-  assert not wifi.calls("cancel_ephemeral")
+  assert wifi.sent[-2:] == [["activate", "Home"], ["forget", "Cafe"]]
   assert wm._auto_open_connection is None
+  assert wm._params.get("AutoOpenWifiSsid") is None
   assert "Cafe" not in wm._auto_open_cooldown
   assert wm._saved_handoff_cooldown["Home"] == wifi.clock[0] + AUTO_OPEN_SAVED_HANDOFF_COOLDOWN_SECONDS
 
 
-def test_manual_replacement_and_clean_verified_drop_and_manual_connect(wifi):
+def test_manual_replacement_promotion_and_clean_verified_drop(wifi):
   wm = wifi.wm
   wm._auto_connect_open_network()
   wifi.connected()
   wm._auto_connect_open_network()
-  wifi.connected(token=None, ssid="Home", auto_open=False)
+  wifi.connected(ssid="Home", auto_open=False)
   wm._auto_connect_open_network()
   assert wm._auto_open_connection is None
-  assert not wifi.calls("cancel_ephemeral")
+  assert wifi.calls("forget")[-1] == ["forget", "Cafe"]
   assert "Cafe" not in wm._auto_open_cooldown
 
-  # Clean drop after verification uses short 60s retry without escalating backoff.
+  # Clean drop after verification forgets the open keyfile and uses short 60s retry.
+  wifi.sent.clear()
   wifi.disconnected()
   wifi.clock[0] += 30.0
   wm._auto_connect_open_network()
@@ -448,14 +506,26 @@ def test_manual_replacement_and_clean_verified_drop_and_manual_connect(wifi):
   wifi.disconnected()
   wm._auto_connect_open_network()
   assert wm._auto_open_connection is None
+  assert wifi.calls("forget")[-1] == ["forget", "Cafe"]
   assert wm._auto_open_cooldown["Cafe"] == wifi.clock[0] + AUTO_OPEN_DROPPED_RETRY_SECONDS
   assert wm._auto_open_failures.get("Cafe", 0) == 0
 
-  # Manual connection clears cooldown and backoff.
+  # Manual connection to the SAME open SSID promotes it without calling forget.
+  wifi.sent.clear()
   wm._auto_open_failures["Cafe"] = 2
   wm.connect_to_network("Cafe", "")
   assert "Cafe" not in wm._auto_open_cooldown
   assert "Cafe" not in wm._auto_open_failures
+  assert not wifi.calls("forget")
+
+  # Manual connection to a DIFFERENT SSID connects first then forgets the old open SSID.
+  wifi.sent.clear()
+  wifi.disconnected()
+  wifi.clock[0] += AUTO_OPEN_DROPPED_RETRY_SECONDS
+  wm._auto_connect_open_network()
+  wifi.connected(ssid="Cafe")
+  wm.connect_to_network("Other", "secret123")
+  assert wifi.sent[-2:] == [["connect", "Other", "secret123", False], ["forget", "Cafe"]]
 
   # Manual activate_connection clears cooldowns, failures, and handoff cooldown.
   wm._auto_open_cooldown["Home"] = 999.0
@@ -500,117 +570,10 @@ def test_fallback_probe_handles_primary_network_failure_but_stops_on_portal(wifi
   fake_run.first_error = subprocess.TimeoutExpired("curl", 12)
   fake_run.second_code = b"204"
   monkeypatch.setattr("openpilot.system.ui.lib.wifi_manager.subprocess.run", fake_run)
-  assert WifiManager._wifi_has_internet(wifi.wm, "wlan0")
+  assert WifiManager._wifi_has_internet(wifi.wm, WIFI_IFACE)
   assert [c[-1] for c in calls] == list(AUTO_OPEN_PROBE_URLS)
 
   calls.clear()
   fake_run.first_error = SimpleNamespace(stdout=b"302", returncode=0)
-  assert not WifiManager._wifi_has_internet(wifi.wm, "wlan0")
+  assert not WifiManager._wifi_has_internet(wifi.wm, WIFI_IFACE)
   assert len(calls) == 1
-
-
-def _make_networkd(monkeypatch):
-  nd = networkd.Networkd.__new__(networkd.Networkd)
-  nd.ctrl = Mock()
-  nd.ctrl.unread = []
-  nd.ctrl.add_network.return_value = 7
-  nd.ctrl.request.return_value = "OK"
-  nd.ctrl.status.return_value = {"wpa_state": "DISCONNECTED"}
-  nd.ctrl.scan_results.return_value = [("0", "-55", "[ESS]", "Cafe")]
-  nd.leases = {}
-  nd.dnsmasq = None
-  nd.hotspot_password = "password123"
-  nd.used = 0
-  nd.networks = []
-  nd.networks_seq = 0
-  nd.last_scan = 0.0
-  nd.running = True
-  nd.saved = {}
-  nd.attempt = None
-  nd.hotspot = None
-  nd.ephemeral = None
-  nd.temporary = None
-  nd.network = ""
-  nd.ssid = None
-  nd.ip = ""
-  nd.metered = 0
-  nd.wrong_password = ""
-  nd.only_looked = False
-  nd.enable_at = float("inf")
-  nd.no_address_since = 0.0
-  nd.clients = {}
-  monkeypatch.setattr(networkd, "stop_hotspot", lambda: None)
-  monkeypatch.setattr(networkd, "flush", lambda iface: None)
-  monkeypatch.setattr(networkd, "write_keyfile", Mock(side_effect=AssertionError("ephemeral must not write keyfile")))
-  return nd
-
-
-def test_networkd_ephemeral_lifecycle_and_token_scoping(monkeypatch):
-  nd = _make_networkd(monkeypatch)
-  nd.saved["Home"] = Mock()
-
-  # Rejects already-saved SSID.
-  nd.do_connect_ephemeral("Home", "tok0")
-  assert nd.ephemeral is None
-  nd.ctrl.add_network.assert_not_called()
-
-  # Connects ephemeral open network and keeps it out of saved/keyfiles on join.
-  nd.do_connect_ephemeral("Cafe", "tok1")
-  assert nd.ephemeral == ("tok1", "Cafe")
-  assert nd.temporary == 7
-  assert nd.attempt.ephemeral_token == "tok1"
-  nd.ip = "10.0.0.5"
-  nd.joined(nd.attempt)
-  assert nd.attempt is None
-  assert "Cafe" not in nd.saved
-  assert nd.temporary == 7
-  assert nd.ephemeral == ("tok1", "Cafe")
-
-  # Rejects overlapping ephemeral request while connected.
-  nd.network = "7"
-  nd.do_connect_ephemeral("Other", "tok2")
-  assert nd.ephemeral == ("tok1", "Cafe")
-
-  # Stale token does not cancel active ephemeral connection.
-  nd.do_cancel_ephemeral("wrong-token")
-  assert nd.ephemeral == ("tok1", "Cafe")
-
-  # Matching token removes temporary network and clears state.
-  nd.do_cancel_ephemeral("tok1")
-  assert nd.ephemeral is None
-  assert nd.temporary is None
-  assert nd.ssid is None
-  assert nd.ip == ""
-  nd.ctrl.request.assert_any_call("REMOVE_NETWORK 7")
-  nd.ctrl.ok.assert_any_call("ENABLE_NETWORK all")
-
-
-def test_networkd_auto_cancel_on_ephemeral_drop_and_bg_scan(monkeypatch):
-  nd = _make_networkd(monkeypatch)
-  clock = [100.0]
-  monkeypatch.setattr(networkd.time, "monotonic", lambda: clock[0])
-
-  # Dropped ephemeral connection auto-cancels and re-enables saved networks.
-  nd.ephemeral = ("tok1", "Cafe")
-  nd.temporary = 7
-  nd.ctrl.status.return_value = {"wpa_state": "DISCONNECTED"}
-  nd.wifi()
-  assert nd.ephemeral is None
-  assert nd.temporary is None
-  nd.ctrl.request.assert_any_call("REMOVE_NETWORK 7")
-
-  # Background scan refreshes networks and bumps networks_seq.
-  sock = Mock()
-  client = networkd.Client()
-  nd.clients[sock] = client
-  sock.recv.return_value = json.dumps(["auto_open_scan", 30.0]).encode()
-  nd.receive(sock)
-  assert client.auto_open_scan == 30.0
-  assert nd.networks_seq == 1
-  nd.network = ""
-  nd.last_scan = 0.0
-  clock[0] += 31.0
-  nd.ctrl.unread = ["CTRL-EVENT-SCAN-RESULTS"]
-  nd.wifi()
-  assert nd.networks_seq == 2
-  nd.ctrl.request.assert_any_call("SCAN")
