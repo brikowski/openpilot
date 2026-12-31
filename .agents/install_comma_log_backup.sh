@@ -35,6 +35,24 @@ BACKUP_RUNNER
 } > run_backup.sh
 chmod 700 run_backup.sh
 
+cat > supervise_backup.sh <<'BACKUP_SUPERVISE'
+#!/usr/bin/env bash
+set -uo pipefail
+umask 077
+exec 9>/data/proton-log-backup/supervise.lock
+flock -n 9 || exit 0
+ulimit -c 0
+while true; do
+  if command -v logger >/dev/null 2>&1; then
+    nice -n 19 ionice -c 3 /data/proton-log-backup/run_backup.sh run 2>&1 | logger -t proton-log-backup
+  else
+    nice -n 19 ionice -c 3 /data/proton-log-backup/run_backup.sh run >/dev/null 2>&1
+  fi
+  sleep 30
+done
+BACKUP_SUPERVISE
+chmod 700 supervise_backup.sh
+
 cat > bin/gpg <<'GPG'
 #!/usr/bin/env bash
 exec /data/proton-log-backup/gnupg-runtime/usr/bin/gpg \
@@ -79,15 +97,29 @@ previous = original.replace(
   'sudo systemctl start --no-block',
   'sudo systemctl set-property --runtime proton-log-backup.service MemoryMax=512M\nsudo systemctl start --no-block',
 )
-block = original.replace(
+systemd_only = original.replace(
   'sudo systemctl link --runtime',
   'sudo mkdir -p /run/systemd/system/proton-log-backup.service.d\n'
   'sudo ln -sfn /dev/null /run/systemd/system/proton-log-backup.service.d/background.conf\n'
   'sudo systemctl link --runtime',
 )
+block = (
+  '# BEGIN optional Proton log backup\n'
+  'if command -v systemctl >/dev/null 2>&1; then\n'
+  '  sudo mkdir -p /run/systemd/system/proton-log-backup.service.d\n'
+  '  sudo ln -sfn /dev/null /run/systemd/system/proton-log-backup.service.d/background.conf\n'
+  '  sudo systemctl link --runtime /data/proton-log-backup/proton-log-backup.service\n'
+  '  sudo systemctl start --no-block proton-log-backup.service\n'
+  'elif test -x /data/proton-log-backup/supervise_backup.sh; then\n'
+  '  setsid /data/proton-log-backup/supervise_backup.sh < /dev/null >/dev/null 2>&1 &\n'
+  'fi\n'
+  '# END optional Proton log backup\n\n'
+)
 updated = text
 if block in text and text.count(marker) == 1:
   pass
+elif systemd_only in text and text.count(marker) == 1:
+  updated = text.replace(systemd_only, block)
 elif previous in text and text.count(marker) == 1:
   updated = text.replace(previous, block)
 elif original in text and text.count(marker) == 1:
@@ -106,9 +138,13 @@ if updated != text:
   os.chown(temporary, stat.st_uid, stat.st_gid)
   temporary.replace(hook)
 PY
-sudo mkdir -p /run/systemd/system/proton-log-backup.service.d
-sudo ln -sfn /dev/null /run/systemd/system/proton-log-backup.service.d/background.conf
-sudo systemctl link --runtime /data/proton-log-backup/proton-log-backup.service
-sudo systemctl daemon-reload
-sudo systemctl start proton-log-backup.service
+if command -v systemctl >/dev/null 2>&1; then
+  sudo mkdir -p /run/systemd/system/proton-log-backup.service.d
+  sudo ln -sfn /dev/null /run/systemd/system/proton-log-backup.service.d/background.conf
+  sudo systemctl link --runtime /data/proton-log-backup/proton-log-backup.service
+  sudo systemctl daemon-reload
+  sudo systemctl start proton-log-backup.service
+else
+  setsid /data/proton-log-backup/supervise_backup.sh < /dev/null >/dev/null 2>&1 &
+fi
 ./run_backup.sh status

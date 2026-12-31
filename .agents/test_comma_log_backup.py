@@ -483,6 +483,75 @@ def test_service_and_installer_avoid_openpilot_cwd_and_mask_background_dropin():
   assert 'set-property' not in post_migrate
 
 
+def test_installer_supports_agnos21_supervise_fallback_and_migrates_continue_sh(tmp_path):
+  agents_dir = Path(__file__).resolve().parent
+  installer_path = agents_dir / 'install_comma_log_backup.sh'
+  installer = installer_path.read_text()
+  assert subprocess.run(['bash', '-n', str(installer_path)], check=False).returncode == 0
+
+  supervise = installer.split("cat > supervise_backup.sh <<'BACKUP_SUPERVISE'\n", 1)[1].split('\nBACKUP_SUPERVISE\n', 1)[0] + '\n'
+  supervise_file = tmp_path / 'supervise_backup.sh'
+  supervise_file.write_text(supervise)
+  assert subprocess.run(['bash', '-n', str(supervise_file)], check=False).returncode == 0
+  for expected in ('flock -n 9', 'umask 077', 'ulimit -c 0', 'nice -n 19 ionice -c 3',
+                   'logger -t proton-log-backup', '/data/proton-log-backup/run_backup.sh run'):
+    assert expected in supervise
+
+  post_migrate = installer.rsplit("\nPY\n", 1)[1]
+  assert 'if command -v systemctl >/dev/null 2>&1; then' in post_migrate
+  assert 'else\n  setsid /data/proton-log-backup/supervise_backup.sh < /dev/null >/dev/null 2>&1 &\nfi' in post_migrate
+
+  migration_py = installer.split("sudo /usr/bin/python3 - <<'PY'\n", 1)[1].split('\nPY\n', 1)[0]
+  dual_block = """# BEGIN optional Proton log backup
+if command -v systemctl >/dev/null 2>&1; then
+  sudo mkdir -p /run/systemd/system/proton-log-backup.service.d
+  sudo ln -sfn /dev/null /run/systemd/system/proton-log-backup.service.d/background.conf
+  sudo systemctl link --runtime /data/proton-log-backup/proton-log-backup.service
+  sudo systemctl start --no-block proton-log-backup.service
+elif test -x /data/proton-log-backup/supervise_backup.sh; then
+  setsid /data/proton-log-backup/supervise_backup.sh < /dev/null >/dev/null 2>&1 &
+fi
+# END optional Proton log backup
+
+"""
+  original = """# BEGIN optional Proton log backup
+sudo systemctl link --runtime /data/proton-log-backup/proton-log-backup.service
+sudo systemctl start --no-block proton-log-backup.service
+# END optional Proton log backup
+
+"""
+  previous = original.replace(
+    'sudo systemctl start --no-block',
+    'sudo systemctl set-property --runtime proton-log-backup.service MemoryMax=512M\nsudo systemctl start --no-block',
+  )
+  systemd_only = original.replace(
+    'sudo systemctl link --runtime',
+    """sudo mkdir -p /run/systemd/system/proton-log-backup.service.d
+sudo ln -sfn /dev/null /run/systemd/system/proton-log-backup.service.d/background.conf
+sudo systemctl link --runtime""",
+  )
+
+  def run_migration(content):
+    hook = tmp_path / 'continue.sh'
+    hook.write_text(content)
+    patched = migration_py.replace("Path('/data/continue.sh')", f"Path({str(hook)!r})")
+    patched = patched.replace('os.chown(temporary, stat.st_uid, stat.st_gid)', 'pass')
+    return subprocess.run([sys.executable, '-c', patched], capture_output=True, text=True), hook.read_text()
+
+  prefix = '#!/usr/bin/env bash\n\n'
+  suffix = 'cd /data/openpilot\nexec ./launch_openpilot.sh\n'
+  for initial in (prefix + suffix, prefix + original + suffix, prefix + previous + suffix,
+                  prefix + systemd_only + suffix, prefix + dual_block + suffix):
+    result, after = run_migration(initial)
+    assert result.returncode == 0, result.stderr
+    assert after == prefix + dual_block + suffix
+
+  bad_result, bad_after = run_migration(prefix + '# BEGIN optional Proton log backup\necho custom\n# END optional Proton log backup\n\n' + suffix)
+  assert bad_result.returncode != 0
+  assert 'unrecognized Proton backup block' in bad_result.stderr
+  assert 'echo custom' in bad_after
+
+
 @pytest.mark.parametrize('reported_size', [50_000_000_000, 50_000_000_001, None])
 def test_upload_does_not_depend_on_archive_size(setup, monkeypatch, reported_size):
   source = segment(setup) / 'rlog.zst'
