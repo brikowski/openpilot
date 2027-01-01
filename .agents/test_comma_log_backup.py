@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import comma_log_backup as backup
+import rlog_upload_gate as gate
 
 DESTINATION = '/my-files/Documents/openpilot/rlogs'
 
@@ -569,3 +570,230 @@ def test_upload_does_not_depend_on_archive_size(setup, monkeypatch, reported_siz
   assert json.loads((setup.root / 'status.json').read_text())['state'] == 'complete'
   assert source.stat().st_nlink == 1
   assert setup.job.once() == 0
+
+
+def _ssh_setup(tmp_path, destination='/srv/openpilot/rlogs', host='user@example.internal'):
+  root, logs = tmp_path / 'private', tmp_path / 'logs'
+  root.mkdir()
+  logs.mkdir()
+  backup.write_config(root, {'enabled': True, 'backend': 'ssh', 'host': host, 'destination': destination})
+  key = root / 'id_ed25519_server'
+  known = root / 'known_hosts'
+  key.write_text('fake-private-key')
+  known.write_text('example.internal ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAtest\n')
+  return SimpleNamespace(root=root, logs=logs, key=key, known=known, host=host, destination=destination)
+
+
+@pytest.mark.parametrize('host,destination,valid', [
+  ('user@example.internal', '/srv/openpilot/rlogs', True),
+  ('example.internal', '/data/rlogs', True),
+  ('-oProxyCommand=id', '/srv/openpilot/rlogs', False),
+  ('user@bad host', '/srv/openpilot/rlogs', False),
+  ('user@example.internal;id', '/srv/openpilot/rlogs', False),
+  ('user@example.internal', 'relative/path', False),
+  ('user@example.internal', '/', False),
+  ('user@example.internal', '/srv/../rlogs', False),
+  ('user@example.internal', '/srv//rlogs', False),
+  ('', '/srv/openpilot/rlogs', False),
+])
+def test_ssh_read_config_validation(tmp_path, host, destination, valid):
+  backup.write_config(tmp_path, {'enabled': True, 'backend': 'ssh', 'host': host, 'destination': destination})
+  assert (backup.read_config(tmp_path) is not None) is valid
+
+
+@pytest.mark.parametrize('mutation', ['ok', 'missing-key', 'empty-key', 'symlink-key', 'missing-known', 'empty-known', 'symlink-known'])
+def test_ssh_has_session_validation(tmp_path, mutation):
+  env = _ssh_setup(tmp_path)
+  if mutation == 'missing-key':
+    env.key.unlink()
+  elif mutation == 'empty-key':
+    env.key.write_bytes(b'')
+  elif mutation == 'symlink-key':
+    env.key.unlink()
+    env.key.symlink_to('/etc/hostname')
+  elif mutation == 'missing-known':
+    env.known.unlink()
+  elif mutation == 'empty-known':
+    env.known.write_bytes(b'')
+  elif mutation == 'symlink-known':
+    env.known.unlink()
+    env.known.symlink_to('/etc/hostname')
+  assert backup.has_session(env.root) is (mutation == 'ok')
+
+
+def test_ssh_upload_verifies_sha256_skips_matching_and_idle_makes_no_calls(tmp_path, monkeypatch):
+  env = _ssh_setup(tmp_path)
+  directory = segment(SimpleNamespace(logs=env.logs))
+  payload = (directory / 'rlog.zst').read_bytes()
+  expected_sha = hashlib.sha256(payload).hexdigest()
+  calls = []
+  remote_files = {}
+
+  def fake_info(self, path):
+    calls.append(('info', path))
+    return {'uid': f'ssh://{self.host}{path}'}
+
+  def fake_file_info(self, remote_path):
+    calls.append(('file_info', remote_path))
+    data = remote_files.get(remote_path)
+    return (len(data), hashlib.sha256(data).hexdigest()) if data is not None else None
+
+  def fake_upload(self, source, destination):
+    calls.append(('upload', source.parent.name))
+    remote_files[f'{destination}/{source.parent.name}/rlog.zst'] = source.read_bytes()
+
+  monkeypatch.setattr(backup.SshServer, 'info', fake_info)
+  monkeypatch.setattr(backup.SshServer, 'file_info', fake_file_info)
+  monkeypatch.setattr(backup.SshServer, 'upload', fake_upload)
+
+  job = backup.Backup(env.root, env.logs, lambda: True)
+  assert job.once() == 1
+  assert [c[0] for c in calls] == ['info', 'file_info', 'upload', 'file_info']
+  with sqlite3.connect(env.root / 'receipts.sqlite') as db:
+    assert db.execute('SELECT namespace, segment, sha256 FROM receipts').fetchone() == (
+      f'ssh://{env.host}{env.destination}', directory.name, expected_sha,
+    )
+
+  # Idle scan: all local closed rlogs have matching receipts -> zero SSH calls.
+  calls.clear()
+  assert job.once() == 0
+  assert calls == []
+  status = json.loads((env.root / 'status.json').read_text())
+  assert (status['state'], status['completed'], status['total'], status['pending_bytes']) == ('complete', 1, 1, 0)
+
+  # A new segment already present on the server with matching size+sha256 skips upload.
+  second = segment(SimpleNamespace(logs=env.logs), index=1)
+  remote_files[f'{env.destination}/{second.name}/rlog.zst'] = (second / 'rlog.zst').read_bytes()
+  calls.clear()
+  assert job.once() == 1
+  assert [c[0] for c in calls] == ['info', 'file_info']
+
+  # A mismatched server file after upload must raise content_mismatch and write no receipt.
+  third = segment(SimpleNamespace(logs=env.logs), index=2)
+
+  def corrupt_upload(self, source, destination):
+    calls.append(('upload', source.parent.name))
+    remote_files[f'{destination}/{source.parent.name}/rlog.zst'] = b'corrupted'
+
+  monkeypatch.setattr(backup.SshServer, 'upload', corrupt_upload)
+  with pytest.raises(backup.BackupError, match='digest differs') as err:
+    job.once()
+  assert err.value.code == 'content_mismatch'
+  with sqlite3.connect(env.root / 'receipts.sqlite') as db:
+    assert db.execute('SELECT COUNT(*) FROM receipts WHERE segment=?', (third.name,)).fetchone() == (0,)
+
+
+def test_ssh_subprocess_failure_reports_upload_failed(tmp_path, monkeypatch):
+  env = _ssh_setup(tmp_path)
+  client = backup.SshServer(env.root, env.host, lambda: True)
+
+  class FailedProc:
+    pid = 12345
+    returncode = 255
+
+    def poll(self):
+      return 255
+
+  monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: FailedProc())
+  with pytest.raises(backup.BackupError) as err:
+    client.info(env.destination)
+  assert err.value.code == 'upload_failed'
+  assert err.value.code != 'proton_unavailable'
+
+
+def test_disable_and_enable_preserve_ssh_config_and_verify_keys(tmp_path, monkeypatch):
+  env = _ssh_setup(tmp_path)
+  monkeypatch.setattr(backup, 'ROOT', env.root)
+
+  # disable preserves backend, host, destination
+  monkeypatch.setattr(sys, 'argv', ['backup', 'disable'])
+  backup.main()
+  cfg = json.loads((env.root / 'config.json').read_text())
+  assert cfg == {'enabled': False, 'backend': 'ssh', 'host': env.host, 'destination': env.destination}
+  assert json.loads((env.root / 'status.json').read_text())['state'] == 'disabled'
+
+  # enable without SSH key fails before any subprocess call
+  env.key.unlink()
+  monkeypatch.setattr(sys, 'argv', ['backup', 'enable'])
+  monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: pytest.fail('ssh must not run without key'))
+  with pytest.raises(backup.BackupError, match='id_ed25519_server'):
+    backup.main()
+
+  # enable with key calls SshServer.info and preserves backend/host/destination
+  env.key.write_text('fake-private-key')
+  checked = []
+  monkeypatch.setattr(backup.SshServer, 'info', lambda self, path: checked.append((self.host, path)) or {'uid': f'ssh://{self.host}{path}'})
+  backup.main()
+  assert checked == [(env.host, env.destination)]
+  cfg = json.loads((env.root / 'config.json').read_text())
+  assert cfg == {'enabled': True, 'backend': 'ssh', 'host': env.host, 'destination': env.destination}
+
+
+def test_rlog_upload_gate_accepts_allowed_commands(tmp_path):
+  import io
+  import shlex
+
+  root = tmp_path / 'rlogs'
+  root.mkdir()
+  seg = '000000ae--6ecf5988fb--44'
+  seg_dir = root / seg
+  seg_dir.mkdir()
+  rlog = seg_dir / 'rlog.zst'
+  payload = b'closed-rlog-bytes'
+  rlog.write_bytes(payload)
+  expected_sha = hashlib.sha256(payload).hexdigest()
+
+  # 1. Directory check
+  assert gate.handle_command(f'test -d {shlex.quote(str(root))}', root) == 0
+
+  # 2. File info (present and absent)
+  q = shlex.quote(str(rlog))
+  buf = io.StringIO()
+  assert gate.handle_command(f"if [ -f {q} ]; then stat -c %s {q} && sha256sum {q} | awk '{{print $1}}'; fi", root, out=buf) == 0
+  assert buf.getvalue() == f'{len(payload)}\n{expected_sha}\n'
+
+  missing_q = shlex.quote(f'{root}/000000ae--6ecf5988fb--45/rlog.zst')
+  buf_missing = io.StringIO()
+  assert gate.handle_command(f"if [ -f {missing_q} ]; then stat -c %s {missing_q} && sha256sum {missing_q} | awk '{{print $1}}'; fi",
+                             root, out=buf_missing) == 0
+  assert buf_missing.getvalue() == ''
+
+  # 3. Receive-only rsync 3.2.8 upload command creates segment dir (0700) and invokes exec_rsync
+  new_seg = '000000ae--6ecf5988fb--46'
+  new_parent = f'{root}/{new_seg}'
+  new_file = f'{new_parent}/rlog.zst'
+  invoked = []
+  cmd = (f'mkdir -p {shlex.quote(new_parent)} && rsync ' +
+         f'--server -logDtpre.iLsfxCIvu --timeout=60 --partial-dir .rsync-partial . {shlex.quote(new_file)}')
+  rc = gate.handle_command(cmd, root, exec_rsync=lambda argv: (invoked.append(argv), 0)[1])
+  assert rc == 0
+  assert (root / new_seg).is_dir()
+  assert invoked == [['/usr/bin/rsync', '--server', '-logDtpre.iLsfxCIvu', '--timeout=60',
+                      '--partial-dir', '.rsync-partial', '.', new_file]]
+
+
+@pytest.mark.parametrize('bad_cmd', [
+  '',
+  'id',
+  '/bin/sh',
+  'rm -rf /data/openpilot/rlogs',
+  'test -d /etc',
+  'test -d {root}\nid',
+  ('if [ -f {root}/000000ae--6ecf5988fb--44/rlog.zst ]; then stat -c %s /etc/passwd && ' +
+   'sha256sum {root}/000000ae--6ecf5988fb--44/rlog.zst | awk \'{{print $1}}\'; fi'),
+  'if [ -f {root}/../evidence/secret ]; then stat -c %s {root}/../evidence/secret && sha256sum {root}/../evidence/secret | awk \'{{print $1}}\'; fi',
+  'mkdir -p {root}/000000ae--6ecf5988fb--44 && rsync --server --sender -logDtpre.iLsfxCIvu . {root}/000000ae--6ecf5988fb--44/rlog.zst',
+  'mkdir -p {root}/000000ae--6ecf5988fb--44 && rsync --server -logDtpre.iLsfxCIvu --delete . {root}/000000ae--6ecf5988fb--44/rlog.zst',
+  'mkdir -p {root}/000000ae--6ecf5988fb--44 && rsync --server -e sh . {root}/000000ae--6ecf5988fb--44/rlog.zst',
+  'mkdir -p {root}/000000ae--6ecf5988fb--44 && rsync --server -ve sh . {root}/000000ae--6ecf5988fb--44/rlog.zst',
+  'mkdir -p {root}/000000ae--6ecf5988fb--44 && rsync --server -logDtpre.iLsfxCIvu . {root}/000000ae--6ecf5988fb--45/rlog.zst',
+  'mkdir -p {root}/000000ae--6ecf5988fb--44 && rsync --server -logDtpre.iLsfxCIvu . {root}/000000ae--6ecf5988fb--44/fcamera.hevc',
+  'mkdir -p {root}/../escape && rsync --server -logDtpre.iLsfxCIvu . {root}/../escape/rlog.zst',
+  'mkdir -p {root}/000000ae--6ecf5988fb--44 && rsync --server -logDtpre.iLsfxCIvu --partial-dir /tmp . {root}/000000ae--6ecf5988fb--44/rlog.zst',
+  'mkdir -p {root}/000000ae--6ecf5988fb--44 && rsync --server -logDtpre.iLsfxCIvu . {root}/000000ae--6ecf5988fb--44/rlog.zst; id',
+])
+def test_rlog_upload_gate_rejects_forbidden_commands(tmp_path, bad_cmd):
+  root = tmp_path / 'rlogs'
+  root.mkdir()
+  cmd = bad_cmd.format(root=root)
+  assert gate.handle_command(cmd, root, exec_rsync=lambda argv: pytest.fail(f'exec_rsync called: {argv}')) == 1

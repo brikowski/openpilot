@@ -172,7 +172,8 @@ def _uploader_snapshot(rid, root="/data/proton-log-backup"):
       receipts.close()
   # Never save raw CLI/journal text. These are the worker's fixed, credential-free errors.
   errors = ("Proton command timed out; will retry", "Proton unavailable: check sign-in, connection and quota; will retry",
-            "unrecognized Proton metadata; leaving backup unconfirmed", "remote rlog digest differs; leaving backup unconfirmed")
+            "unrecognized Proton metadata; leaving backup unconfirmed", "remote rlog digest differs; leaving backup unconfirmed",
+            "Upload failed; will retry")
   if shutil.which("journalctl"):
     journal = subprocess.run(["journalctl", "-u", "proton-log-backup.service", "-n", "40", "--no-pager", "-o", "cat"],
                              capture_output=True, text=True, timeout=10)

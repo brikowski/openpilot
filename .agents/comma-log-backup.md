@@ -137,6 +137,23 @@ saved session. To stop the worker as well, use `sudo systemctl stop proton-log-b
 The next boot may restart the disabled worker, which makes no cloud calls. To remove its
 startup registration, remove only the marked optional Proton block in `/data/continue.sh`.
 
+### Optional SSH server backend
+
+`config.json` may select a direct SSH/rsync destination instead of Proton Drive by setting
+`"backend": "ssh"`, `"host": "<user@host>"`, and `"destination": "/absolute/path/to/rlogs"`.
+In SSH mode the worker uses `id_ed25519_server` and `known_hosts` inside `/data/proton-log-backup`
+(with `BatchMode=yes` and `StrictHostKeyChecking=yes`), skips idle remote checks when all closed
+rlogs already have matching destination-bound receipts, verifies each upload's byte size and
+SHA-256 on the server before recording a receipt, and preserves `backend`, `host`, and
+`destination` across `./run_backup.sh disable` and `./run_backup.sh enable`. Failed SSH calls
+emit the fixed `upload_failed` status category rather than `proton_unavailable`.
+
+Restrict the server-side `authorized_keys` entry with `restrict,command="/path/to/rlog-upload-gate"`
+installed from `.agents/rlog_upload_gate.py`. The gate allows only destination directory checks,
+single `rlog.zst` size/SHA-256 reads, and receive-only `rsync` uploads into segment directories
+under the configured root; arbitrary commands, downloads (`--sender`), deletions, and path traversal
+are rejected.
+
 ## Validation and decision
 
 Focused tests cover disabled/signed-out/expired states, closed-file selection, live Wi-Fi while

@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import shlex
 import signal
 import sqlite3
 import subprocess
@@ -45,12 +46,29 @@ class Paused(BackupError):
   pass
 
 
+def _read_raw_config(root):
+  try:
+    config = json.loads((root / 'config.json').read_text())
+    return config if isinstance(config, dict) else {}
+  except (OSError, ValueError):
+    return {}
+
+
 def read_config(root):
   try:
     config = json.loads((root / 'config.json').read_text())
     destination = config.get('destination', '')
-    if (config.get('enabled') is not True or not isinstance(destination, str) or
-        not destination.startswith('/my-files/') or
+    if config.get('enabled') is not True or not isinstance(destination, str):
+      return None
+    if config.get('backend') == 'ssh':
+      host = config.get('host', '')
+      if (not isinstance(host, str) or not host or host.startswith('-') or
+          not re.fullmatch(r'[A-Za-z0-9._@-]+', host) or
+          not destination.startswith('/') or destination == '/' or
+          any(part in ('', '.', '..') for part in destination.split('/')[1:])):
+        return None
+      return config
+    if (not destination.startswith('/my-files/') or
         any(part in ('', '.', '..') for part in destination.split('/')[1:])):
       return None
     return config
@@ -104,7 +122,14 @@ class UploadProgress:
       pass  # A status-display failure must not interrupt backups.
 
 
-def has_session(root):
+def has_session(root, config=None):
+  if config is None:
+    config = _read_raw_config(root)
+  if config.get('backend') == 'ssh':
+    key = root / 'id_ed25519_server'
+    known_hosts = root / 'known_hosts'
+    return (key.is_file() and not key.is_symlink() and key.stat().st_size > 0 and
+            known_hosts.is_file() and not known_hosts.is_symlink() and known_hosts.stat().st_size > 0)
   path = root / 'password-store' / SESSION
   return path.is_file() and not path.is_symlink() and path.stat().st_size > 0
 
@@ -200,6 +225,67 @@ class Proton:
               '--file-conflict-strategy', 'skip', '--skip-thumbnails')
 
 
+class SshServer:
+  def __init__(self, root, host, allowed, heartbeat=lambda: None):
+    self.root, self.host, self.allowed = root, host, allowed
+    self.heartbeat = heartbeat
+
+  def _ssh_opts(self):
+    return [
+      '-i', str(self.root / 'id_ed25519_server'),
+      '-o', 'BatchMode=yes',
+      '-o', 'StrictHostKeyChecking=yes',
+      '-o', f'UserKnownHostsFile={self.root / "known_hosts"}',
+      '-o', 'ConnectTimeout=15',
+      '-o', 'ServerAliveInterval=10',
+      '-o', 'ServerAliveCountMax=3',
+      '-o', 'LogLevel=ERROR',
+    ]
+
+  def _run(self, cmd):
+    if not self.allowed():
+      raise Paused('waiting for opt-in, login and Wi-Fi')
+    with tempfile.TemporaryFile() as output:
+      process = subprocess.Popen(cmd, cwd=self.root, stdin=subprocess.DEVNULL,
+                                 stdout=output, stderr=subprocess.DEVNULL, start_new_session=True)
+      deadline = time.monotonic() + 600
+      try:
+        while process.poll() is None:
+          if not self.allowed():
+            raise Paused('upload paused: opt-in, login or Wi-Fi changed')
+          if time.monotonic() > deadline:
+            raise BackupError(ERROR_MESSAGES['timeout'], code='timeout')
+          self.heartbeat()
+          time.sleep(0.5)
+        if process.returncode:
+          raise BackupError(ERROR_MESSAGES['upload_failed'], code='upload_failed')
+        output.seek(0)
+        return output.read().decode('utf-8', errors='replace')
+      finally:
+        if process.poll() is None:
+          stop_process(process)
+
+  def info(self, path):
+    self._run(['ssh', *self._ssh_opts(), '--', self.host, f'test -d {shlex.quote(path)}'])
+    return {'uid': f'ssh://{self.host}{path}'}
+
+  def file_info(self, remote_path):
+    q = shlex.quote(remote_path)
+    out = self._run(['ssh', *self._ssh_opts(), '--', self.host,
+                     f"if [ -f {q} ]; then stat -c %s {q} && sha256sum {q} | awk '{{print $1}}'; fi"]).strip().splitlines()
+    if len(out) >= 2 and out[0].isdigit() and re.fullmatch(r'[0-9a-f]{64}', out[1]):
+      return int(out[0]), out[1]
+    return None
+
+  def upload(self, source, destination):
+    parent = f'{destination}/{source.parent.name}'
+    remote_path = f'{parent}/{source.name}'
+    ssh_cmd = ' '.join(shlex.quote(a) for a in ['ssh', *self._ssh_opts()])
+    rsync_path = f'mkdir -p {shlex.quote(parent)} && rsync'
+    self._run(['rsync', '-a', '--partial', '--partial-dir=.rsync-partial', '--timeout=60',
+               f'--rsync-path={rsync_path}', '-e', ssh_cmd, str(source), f'{self.host}:{remote_path}'])
+
+
 def fingerprint(path):
   stat = path.stat()
   return json.dumps([stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns])
@@ -229,17 +315,35 @@ class Backup:
     state = 'disabled' if read_config(self.root) is None else 'waiting_wifi' if has_session(self.root) else 'sign_in'
     self.progress.update(state)
 
+  def _same_target(self, config):
+    current = read_config(self.root)
+    if current is None:
+      return False
+    return (current.get('backend'), current.get('host'), current['destination']) == (
+      config.get('backend'), config.get('host'), config['destination'])
+
   def once(self):
     if not self.allowed():
       self.report_waiting()
       return 0
     config = read_config(self.root)
     destination = config['destination']
-    self.client.allowed = lambda: self.allowed() and read_config(self.root)['destination'] == destination
-    self.progress.update('checking')
-    # An existing destination must be accessible with the currently signed-in account.
-    # Its UID also prevents receipts for one account/folder from skipping another's backup.
-    namespace = self.client.info(destination)['uid']
+    is_ssh = config.get('backend') == 'ssh'
+    def still_allowed():
+      return self.allowed() and self._same_target(config)
+    if isinstance(self.client, (Proton, SshServer)):
+      if is_ssh and (not isinstance(self.client, SshServer) or self.client.host != config['host']):
+        self.client = SshServer(self.root, config['host'], still_allowed, self.progress.update)
+      elif not is_ssh and not isinstance(self.client, Proton):
+        self.client = Proton(self.root, still_allowed, self.progress.update)
+    self.client.allowed = still_allowed
+    if is_ssh:
+      namespace = f"ssh://{config['host']}{destination}"
+    else:
+      self.progress.update('checking')
+      # An existing destination must be accessible with the currently signed-in account.
+      # Its UID also prevents receipts for one account/folder from skipping another's backup.
+      namespace = self.client.info(destination)['uid']
     completed = 0
     with sqlite3.connect(self.root / 'receipts.sqlite') as receipts:
       receipts.execute('CREATE TABLE IF NOT EXISTS receipts ' +
@@ -262,10 +366,16 @@ class Backup:
         except FileNotFoundError:
           continue
       pending_bytes = sum(size for _, size in sources)
+      if is_ssh:
+        if not sources:
+          self.progress.update('complete', completed=verified, total=total, pending_bytes=0, error=None)
+          return 0
+        self.progress.update('checking')
+        self.client.info(destination)
       self.progress.update('uploading' if verified < total else 'complete', completed=verified, total=total,
                            pending_bytes=pending_bytes, error=None)
       for source, size in sources:
-        if not self.allowed() or read_config(self.root)['destination'] != destination:
+        if not still_allowed():
           self.report_waiting()
           break
         segment = source.parent.name
@@ -280,12 +390,21 @@ class Backup:
           # Read the original file directly. Never copy, link, restore, or preserve source logs;
           # the stock deleter owns their lifetime, even if that interrupts a backup.
           remote_path = f'{destination}/{segment}/rlog.zst'
-          self.client.upload(source, destination)
-          remote = self.client.info(remote_path)
-          revision = remote.get('activeRevision') or {}
-          digest = (revision.get('claimedDigests') or {}).get('sha1')
-          if digest != sha1 or revision.get('claimedSize') != source.stat().st_size:
-            raise BackupError(ERROR_MESSAGES['content_mismatch'], code='content_mismatch')
+          if is_ssh:
+            current_size = source.stat().st_size
+            existing = self.client.file_info(remote_path)
+            if existing != (current_size, sha256):
+              self.client.upload(source, destination)
+              remote = self.client.file_info(remote_path)
+              if remote != (source.stat().st_size, sha256):
+                raise BackupError(ERROR_MESSAGES['content_mismatch'], code='content_mismatch')
+          else:
+            self.client.upload(source, destination)
+            remote = self.client.info(remote_path)
+            revision = remote.get('activeRevision') or {}
+            digest = (revision.get('claimedDigests') or {}).get('sha1')
+            if digest != sha1 or revision.get('claimedSize') != source.stat().st_size:
+              raise BackupError(ERROR_MESSAGES['content_mismatch'], code='content_mismatch')
           after = fingerprint(source)
           if after != before:
             continue
@@ -311,28 +430,59 @@ class Backup:
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('command', choices=('run', 'once', 'status', 'enable', 'disable', 'login', 'logout'))
-  parser.add_argument('--destination', default='/my-files/Documents/openpilot/rlogs')
+  parser.add_argument('--destination', default=None)
+  parser.add_argument('--backend', choices=('proton', 'ssh'), default=None)
+  parser.add_argument('--host', default=None)
   args = parser.parse_args()
   os.umask(0o077)
   if args.command == 'status':
     print(json.dumps({'enabled': read_config(ROOT) is not None, 'saved_session': has_session(ROOT)}))
     return
-  if args.command in ('disable', 'login', 'logout'):
-    write_config(ROOT, {'enabled': False, 'destination': args.destination})
+  if args.command == 'disable':
+    raw = _read_raw_config(ROOT)
+    config = dict(raw)
+    config['enabled'] = False
+    if args.destination is not None:
+      config['destination'] = args.destination
+    elif 'destination' not in config and config.get('backend') != 'ssh':
+      config['destination'] = '/my-files/Documents/openpilot/rlogs'
+    write_config(ROOT, config)
     UploadProgress(ROOT).update('disabled')
-    if args.command != 'disable':
-      subprocess.run([str(ROOT / 'bin/proton-drive'), 'auth', args.command], cwd=ROOT, env=environment(ROOT), check=True)
+    return
+  if args.command in ('login', 'logout'):
+    destination = args.destination or '/my-files/Documents/openpilot/rlogs'
+    write_config(ROOT, {'enabled': False, 'destination': destination})
+    UploadProgress(ROOT).update('disabled')
+    subprocess.run([str(ROOT / 'bin/proton-drive'), 'auth', args.command], cwd=ROOT, env=environment(ROOT), check=True)
     return
   if args.command == 'enable':
-    if not has_session(ROOT):
-      raise BackupError('sign in using the login command before enabling backups')
-    config = {'enabled': True, 'destination': args.destination}
-    # Validate configuration locally before making any cloud call.
+    raw = _read_raw_config(ROOT)
+    config = dict(raw)
+    if args.backend is not None:
+      config['backend'] = args.backend
+    if args.host is not None:
+      config['host'] = args.host
+    is_ssh = config.get('backend') == 'ssh'
+    if args.destination is not None:
+      config['destination'] = args.destination
+    elif 'destination' not in config and not is_ssh:
+      config['destination'] = '/my-files/Documents/openpilot/rlogs'
+    config['enabled'] = True
+    # Validate configuration locally before making any remote call.
     with tempfile.TemporaryDirectory() as temp:
       write_config(Path(temp), config)
       if read_config(Path(temp)) is None:
+        if is_ssh:
+          raise BackupError('SSH backend requires a valid host and absolute destination path')
         raise BackupError('destination must be an explicit folder under /my-files/')
-    Proton(ROOT, lambda: has_session(ROOT)).info(args.destination)
+    if not has_session(ROOT, config):
+      if is_ssh:
+        raise BackupError('install id_ed25519_server and known_hosts before enabling SSH backups')
+      raise BackupError('sign in using the login command before enabling backups')
+    if is_ssh:
+      SshServer(ROOT, config['host'], lambda: has_session(ROOT, config)).info(config['destination'])
+    else:
+      Proton(ROOT, lambda: has_session(ROOT, config)).info(config['destination'])
     write_config(ROOT, config)
     UploadProgress(ROOT).update('checking')
     print('backup enabled; waiting for fresh Wi-Fi state')
