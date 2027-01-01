@@ -108,7 +108,7 @@ Broaden testing when a failure, new change or unresolved concern warrants it.
   remote refs and clean state. **Never sync `opendbc` to its own master**: merge only OpenPilot's
   exact upstream pin, or a `car.capnp` mismatch can crash `controlsd` on-road.
 - Wednesday at 6:00 PM America/Chicago (right before `Odyssey - Wednesday - Control Tuning` at
-  8:00 PM), the local Antigravity scheduled automation (`Odyssey - Wednesday - Upstream Sync`)
+  9:00 PM), the local Antigravity scheduled automation (`Odyssey - Wednesday - Upstream Sync`)
   merges official OpenPilot `master` and its exact `opendbc` pin
   into `ody-op-test` via `.agents/sync_upstream.py`, skips build/test/push when already up to date,
   resolves straightforward conflicts or lint/test fixes when safe (otherwise aborting cleanly and
